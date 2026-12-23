@@ -1,0 +1,28 @@
+E9 - PASSAGE A L'ECHELLE (brouillon pour la section 9 du rapport)
+Verifiez que les 4 criteres portent bien les memes noms que dans votre cours.
+
+Collection a repartir : rendez_vous
+Cle proposee  : { "medecin._id": 1, date: 1 }
+Cle comparee  : { "patient._id": "hashed" }
+
+Critere            | medecin + date                          | patient hache
+-------------------|-----------------------------------------|--------------------------------
+Cardinalite        | Bonne : 20 medecins x tous les jours    | Bonne : 5 000 patients
+Frequence          | Bonne : 16 creneaux par jour environ    | Bonne : environ 20 RDV par patient
+Croissance         | Limitee : la date avance, mais les      | Aucune : le hachage repartit
+(monotonie)        | ecritures se partagent entre medecins   | les ecritures au hasard
+Ciblage des acces  | Tres bon pour l'agenda et la reservation| Bon seulement pour un patient
+
+Acces a rendez_vous                          | medecin + date | patient hache
+---------------------------------------------|----------------|--------------
+A2 creer le rendez-vous                      | cible          | cible
+A3 agenda du jour d'un medecin               | cible          | diffuse
+Planning de la semaine d'un medecin          | cible          | diffuse
+Rendez-vous d'un patient                     | diffuse        | cible
+Rendez-vous en attente (toute la clinique)   | diffuse        | diffuse
+
+A1 lit agendas, A4 et A5 lisent consultations : ils ne dependent pas de cette cle.
+
+Conclusion : medecin + date, car l'agenda et le planning sont les lectures les plus
+frequentes. Le prix a payer : la liste des rendez-vous d'un patient interroge tous les shards.
+"medecin._id" seul serait mauvais : 20 valeurs seulement, donc 20 blocs au maximum.

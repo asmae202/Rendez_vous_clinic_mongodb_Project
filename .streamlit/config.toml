@@ -1,0 +1,25 @@
+[server]
+enableStaticServing = true
+
+[browser]
+gatherUsageStats = false
+
+[client]
+toolbarMode = "minimal"
+
+[theme]
+base = "light"
+primaryColor = "#0b8a5c"
+backgroundColor = "#f7fbfc"
+secondaryBackgroundColor = "#ffffff"
+borderColor = "#cfdde0"
+showWidgetBorder = true
+textColor = "#101a33"
+font = "Figtree, sans-serif"
+baseRadius = "0.75rem"
+
+[[theme.fontFaces]]
+family = "Figtree"
+url = "app/static/figtree.woff2"
+weight = "300 900"
+style = "normal"

@@ -1,0 +1,43 @@
+PROJET M115 - SUJET 1 : RENDEZ-VOUS DANS UNE CLINIQUE (CliniqueFlow)
+
+1. INSTALLER (une fois)
+   MongoDB 8.0, mongosh, Python 3, puis dans CMD, dans ce dossier :
+   python -m pip install -r requirements.txt
+
+2. DEMARRER LES 3 SERVEURS (a chaque allumage du PC)
+   Double-cliquer sur demarrer_serveurs.bat et laisser les 3 fenetres ouvertes.
+
+3. CREER LE REPLICA SET (une seule fois par PC)
+   mongosh --port 27018
+   rs.initiate({ _id: "rsClinique", members: [
+     { _id: 0, host: "localhost:27018" },
+     { _id: 1, host: "localhost:27019" },
+     { _id: 2, host: "localhost:27020" } ]})
+   exit
+
+4. VERIFIER            python test_connexion.py
+5. CREER LES DONNEES   python generation.py
+   Attention : cette commande efface et recree la base clinique_m115.
+6. LANCER L'APPLICATION   double-cliquer sur lancer_app.bat
+   ou : python -m streamlit run app.py     puis ouvrir http://localhost:8501
+   La liste en haut a droite change d'espace : Patient, Secretaire, Medecin, Admin.
+
+7. REQUETES (sur une seule ligne)
+   mongosh "mongodb://localhost:27018,localhost:27019,localhost:27020/clinique_m115?replicaSet=rsClinique" --file requetes.js
+
+8. MESURES (tableaux enregistres dans le dossier resultats)
+   python index_perf.py        E4  avant / apres index
+   python integrite.py         E5  validateur et transaction
+   python write_concern.py     E6  w: 1 / w: "majority"
+   python comparaison.py       E8  imbrique / separe
+
+FICHIERS
+   connexion.py            adresse du replica set
+   schema.py               validateur et index
+   donnees_reference.py    noms, specialites, medicaments
+   generation.py           donnees (E2)
+   services.py             BACKEND : toutes les operations MongoDB
+   app.py, ui.py, vues/    FRONTEND : menu, theme et les 4 interfaces
+   E9_sharding.txt         etude du sharding
+
+LIMITE CONNUE : pas de mot de passe. On choisit l'utilisateur dans une liste, pour la demonstration.
