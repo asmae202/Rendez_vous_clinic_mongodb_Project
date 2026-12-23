@@ -9,16 +9,9 @@ from vues.commun import afficher_historique, choisir_creneau
 
 
 def _identite(c):
-    """Pas de mot de passe : on choisit le patient a simuler pour la demonstration."""
+    """Le patient connecte ne voit que ses propres donnees."""
     p = c.patient(st.session_state.patient_id)
-    gauche, droite = st.columns([3, 1.3], vertical_alignment="center")
-    gauche.html(ui.personne(p["nom"], f"Patient {p['_id']} · {p['ville']}"))
-    with droite.popover("Changer de patient", icon=":material/switch_account:", width="stretch"):
-        texte = st.text_input("Nom ou numéro", key="chg_patient")
-        for x in c.chercher_patients(texte, taille=5)[0]:
-            if st.button(f"{x['nom']} · {x['_id']}", key=f"chg_{x['_id']}", width="stretch"):
-                st.session_state.patient_id = x["_id"]
-                st.rerun()
+    st.html(ui.personne(p["nom"], f"Patient {p['_id']} · {p['ville']}"))
 
 
 def _cartes_medecins(c, liste, cle):
