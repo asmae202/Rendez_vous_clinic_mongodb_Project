@@ -18,6 +18,7 @@ MENUS = {
    "Secrétaire": {
     "Dashboard": secretaire.dashboard,
     "Planning": secretaire.planning,
+    "Demandes": secretaire.demandes,
     "Nouveau rendez-vous": secretaire.nouveau_rdv,
     "Patients": secretaire.patients
 },

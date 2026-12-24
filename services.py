@@ -174,7 +174,58 @@ class Clinique:
 
     def nb_en_attente(self):
         return self.base.rendez_vous.count_documents({"statut": "EN_ATTENTE", **self._a_partir_de_maintenant()})
+    def chercher_demandes(self, texte="", specialite=None,
+                          medecin_id=None, d=None,
+                          page=0, taille=8):
 
+        filtre = {
+            "statut": "EN_ATTENTE",
+            **self._a_partir_de_maintenant()
+        }
+
+        if specialite:
+            filtre["medecin.specialite"] = specialite
+
+        if medecin_id:
+            filtre["medecin._id"] = medecin_id
+
+        if d:
+            filtre["date"] = jour(d)
+
+        texte = texte.strip()
+
+        if texte:
+            motif = {
+                "$regex": re.escape(texte),
+                "$options": "i"
+            }
+
+            filtre["$and"] = [
+                {
+                    "$or": [
+                        {"patient.nom": motif},
+                        {"patient._id": motif},
+                        {"_id": motif}
+                    ]
+                }
+            ]
+
+        total = self.base.rendez_vous.count_documents(
+            filtre
+        )
+
+        curseur = (
+            self.base.rendez_vous.find(filtre)
+            .sort([
+                ("date", 1),
+                ("heure", 1),
+                ("_id", 1)
+            ])
+            .skip(page * taille)
+            .limit(taille)
+        )
+
+        return list(curseur), total
     def rdv_du_jour(self, limite=5):
         return list(self.base.rendez_vous.find({
             "statut": {"$in": ["CONFIRME", "EN_ATTENTE"]}, "date": jour(date.today()),

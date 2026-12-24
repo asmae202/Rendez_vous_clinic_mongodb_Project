@@ -224,7 +224,6 @@ def _dashboard_style():
         font-size: 26px;
     }
 }
-        }
 
     </style>
     """)
@@ -805,7 +804,7 @@ def dashboard(c):
 
             ):
 
-                ui.aller("Planning")
+                ui.aller("Demandes")
 
         # ACTIONS RAPIDES
 
@@ -913,177 +912,246 @@ def _grille(rdvs, lundi):
 # PAGE PLANNING
 # ==========================================
 
+def _planning_style():
+
+    st.html("""
+    <style>
+
+    .sec-page-header {
+        margin: 15px 0 20px;
+    }
+
+    .sec-page-header h1 {
+        font-size: 32px;
+        font-weight: 800;
+        color: #142238;
+        margin: 0;
+    }
+
+    .sec-page-header p {
+        color: #64748b;
+        margin: 6px 0 0;
+    }
+
+    .sec-plan-kpi {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        background: white;
+        border: 1px solid #e4eeea;
+        border-radius: 18px;
+        padding: 20px;
+        box-shadow: 0 5px 20px rgba(20,60,45,.04);
+    }
+
+    .sec-plan-kpi-label {
+        font-size: 14px;
+        color: #64748b;
+    }
+
+    .sec-plan-kpi-value {
+        font-size: 32px;
+        font-weight: 800;
+        color: #142238;
+    }
+
+    .sec-plan-icon {
+        background: #e4f5ee;
+        width: 46px;
+        height: 46px;
+        border-radius: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+    }
+
+    .sec-week {
+        font-size: 18px;
+        font-weight: 750;
+        color: #142238;
+        text-align: center;
+        padding: 8px 0;
+    }
+
+    .st-key-carte_planning .cf-w {
+        grid-template-columns:
+            65px repeat(6, minmax(130px, 1fr));
+        min-width: 845px;
+    }
+
+    .st-key-carte_planning .cf-w > div {
+        min-height: 46px;
+        padding: 4px;
+    }
+
+    .st-key-carte_planning .cf-ev {
+        white-space: normal;
+        overflow-wrap: anywhere;
+        font-size: 12px;
+        padding: 7px;
+        margin-bottom: 3px;
+        transition: filter .2s;
+    }
+
+    .st-key-carte_planning .cf-ev:hover {
+        filter: brightness(.94);
+    }
+
+    .sec-legende {
+        display: flex;
+        justify-content: center;
+        flex-wrap: wrap;
+        gap: 10px;
+        padding: 15px 0 0;
+    }
+
+    .sec-demande-header {
+        background: #f3f7f9;
+        padding: 12px;
+        border-radius: 10px;
+        font-weight: 650;
+        color: #142238;
+    }
+
+    .st-key-carte_demandes hr {
+        margin: 8px 0;
+        border-color: #edf2f4;
+    }
+
+    </style>
+    """)
+def _planning_kpi(titre, valeur, icone):
+    st.html(f"""<div class="sec-plan-kpi"><div>
+        <div class="sec-plan-kpi-label">{e(titre)}</div>
+        <div class="sec-plan-kpi-value">{valeur}</div></div>
+        <div class="sec-plan-icon">{ui.icone(icone, 25)}</div></div>""")
+
+
 def planning(c):
-
-    ui.hero(
-        "Rendez-vous",
-        "Gérez et planifiez les rendez-vous de la clinique.",
-        "reservation"
-    )
-
-    gauche, droite = st.columns(
-        [1, 3.4],
-        gap="medium"
-    )
-
-    with gauche, st.container(
-        key="carte_filtres"
-    ):
-
-        ui.titre("Filtres")
-
-        noms = {
-            m["_id"]: (
-                f"{m['nom']} · {m['specialite']}"
-            )
-            for m in c.medecins()
-        }
-
-        medecin_id = st.selectbox(
-            "Médecin",
-            list(noms),
-            format_func=noms.get
-        )
-
-        d = st.date_input(
-            "Semaine du",
-            date.today(),
-            format="DD/MM/YYYY"
-        )
-
-        statuts = st.multiselect(
-
-            "Statuts",
-
-            list(ui.STATUTS),
-
-            default=[
-                s for s in ui.STATUTS
-                if s != "ANNULE"
-            ],
-
-            format_func=lambda s: ui.STATUTS[s][0]
-        )
-
-        st.html(
-            "".join(
-                ui.badge(s)
-                for s in ui.STATUTS
-            )
-        )
-
+    _planning_style()
+    a, b = st.columns([4, 1], vertical_alignment="center")
+    a.html('<div class="sec-page-header"><h1>Planning des rendez-vous</h1><p>Organisez les consultations de la clinique.</p></div>')
+    if b.button("Nouveau RDV", type="primary", key="plan_new", width="stretch"):
+        ui.aller("Nouveau rendez-vous")
+    st.session_state.setdefault("planning_date", date.today())
+    with st.container(key="carte_planning_filtres"):
+        ui.titre("Filtres du planning")
+        a, b, d = st.columns([1, 1.4, 1.8])
+        specialite = a.selectbox("Spécialité", ["Toutes"] + list(SPECIALITES), key="plan_spec")
+        noms = {m["_id"]: m["nom"] for m in c.medecins(None if specialite == "Toutes" else specialite)}
+        medecin_id = b.selectbox("Médecin", list(noms), format_func=noms.get, key="plan_med")
+        statuts = d.multiselect("Statuts", list(ui.STATUTS), default=[s for s in ui.STATUTS if s != "ANNULE"], format_func=lambda s: ui.STATUTS[s][0], key="plan_statuts")
+    if not medecin_id:
+        st.info("Aucun médecin disponible.")
+        return
+    def changer_semaine(n):
+        st.session_state.planning_date += timedelta(days=7*n)
+    def aujourd_hui():
+        st.session_state.planning_date = date.today()
+    d = st.session_state.planning_date
     lundi = d - timedelta(days=d.weekday())
+    samedi = lundi + timedelta(days=5)
+    tous = [r for r in c.rdv_semaine(medecin_id, lundi, list(ui.STATUTS)) if r["date"].weekday() < 6]
+    rdvs = [r for r in tous if r["statut"] in statuts]
+    for col, (titre, valeur, icone) in zip(st.columns(4), [
+        ("Rendez-vous", len(tous), "calendrier"),
+        ("Confirmés", sum(r["statut"] == "CONFIRME" for r in tous), "calendrier"),
+        ("En attente", sum(r["statut"] == "EN_ATTENTE" for r in tous), "patients"),
+        ("Terminés", sum(r["statut"] == "TERMINE" for r in tous), "coeur")]):
+        with col:
+            _planning_kpi(titre, valeur, icone)
+    with st.container(key="carte_planning"):
+        a, b, d, f = st.columns([.5, 3, .5, 1.2], vertical_alignment="center")
+        a.button("←", key="plan_prev", on_click=changer_semaine, args=(-1,), width="stretch")
+        b.html(f'<div class="sec-week">{ui.date_fr(lundi, True)} — {ui.date_fr(samedi, True)}</div>')
+        d.button("→", key="plan_next", on_click=changer_semaine, args=(1,), width="stretch")
+        f.button("Aujourd’hui", key="plan_today", on_click=aujourd_hui, width="stretch")
+        st.date_input("Choisir une date", key="planning_date", format="DD/MM/YYYY", on_change=lambda: None)
+        st.caption(f"{noms[medecin_id]} — {len(rdvs)} rendez-vous affichés")
+        st.html(_grille(rdvs, lundi))
+        st.html('<div class="sec-legende">' + ''.join(ui.badge(s) for s in ui.STATUTS) + '</div>')
+    with st.container(key="carte_details_planning"):
+        ui.titre("Détails d’un rendez-vous")
+        if not rdvs:
+            st.info("Aucun rendez-vous pour cette sélection.")
+            return
+        choix = {r["_id"]: r for r in rdvs}
+        identifiant = st.selectbox("Sélectionner un rendez-vous", list(choix), format_func=lambda i: f'{ui.date_fr(choix[i]["date"], True)} à {choix[i]["heure"]} — {choix[i]["patient"]["nom"]}', key="plan_detail")
+        r = choix[identifiant]
+        a, b = st.columns(2)
+        with a:
+            ui.details([("Patient", r["patient"]["nom"]), ("Identifiant", r["patient"]["_id"]), ("Médecin", r["medecin"]["nom"]), ("Spécialité", r["medecin"]["specialite"])])
+        with b:
+            ui.details([("Date", ui.date_fr(r["date"])), ("Heure", r["heure"]), ("Motif", r.get("motif") or "Non précisé")])
+            st.html(ui.badge(r["statut"]))
 
-    with droite, st.container(
-        key="carte_planning"
-    ):
 
-        fin = lundi + timedelta(days=5)
-
-        ui.titre(
-            f"Du {lundi.day} "
-            f"{ui.MOIS[lundi.month - 1]} "
-            f"au {fin.day} "
-            f"{ui.MOIS[fin.month - 1]} "
-            f"{fin.year}"
-        )
-
-        st.html(
-            _grille(
-                c.rdv_semaine(
-                    medecin_id,
-                    lundi,
-                    statuts
-                ),
-                lundi
-            )
-        )
-
-    # DEMANDES EN ATTENTE
-
-    with st.container(key="carte_attente"):
-
-        ui.titre(
-            f"Demandes à confirmer "
-            f"({c.nb_en_attente()})"
-        )
-
-        attente = c.rdv_en_attente()
-
-        if not attente:
-
-            st.info(
-                "Aucune demande en attente."
-            )
-
-        for r in attente:
-
-            x, y, z, a, b = st.columns(
-
-                [2, 2.2, 1.9, 1.1, 1.1],
-
-                vertical_alignment="center"
-            )
-
-            x.html(
-
-                ui.personne(
-                    r["patient"]["nom"],
-                    r["patient"]["_id"],
-                    38
-                )
-            )
-
-            y.html(
-
-                f"<b>{e(r['medecin']['nom'])}</b>"
-                f"<br>"
-                f"{e(r['medecin']['specialite'])}"
-            )
-
-            z.html(
-
-                f"{ui.date_fr(r['date'])}"
-                f"<br><b>{r['heure']}</b>"
-            )
-
-            if a.button(
-
-                "Confirmer",
-
-                key=f"ok_{r['_id']}",
-
-                type="primary",
-
-                width="stretch"
-
-            ):
-
+def demandes(c):
+    _dashboard_style()
+    _planning_style()
+    st.html('<div class="sec-page-header"><h1>Demandes de rendez-vous</h1><p>Consultez, confirmez ou refusez les demandes des patients.</p></div>')
+    st.html(f'<div class="sec-alert"><div class="sec-alert-number">{c.nb_en_attente()}</div><div class="sec-alert-text">Demandes en attente de traitement</div></div>')
+    with st.container(key="carte_demandes_filtres"):
+        ui.titre("Rechercher et filtrer")
+        a, b, d, f = st.columns([1.5, 1, 1.3, 1])
+        texte = a.text_input("Rechercher", placeholder="Nom ou numéro du patient", key="dem_recherche")
+        spec = b.selectbox("Spécialité", ["Toutes"] + list(SPECIALITES), key="dem_spec")
+        spec = None if spec == "Toutes" else spec
+        noms = {m["_id"]: m["nom"] for m in c.medecins(spec)}
+        med = d.selectbox("Médecin", [None] + list(noms), format_func=lambda m: noms.get(m, "Tous les médecins"), key="dem_med")
+        jour_filtre = f.date_input("Date", value=None, format="DD/MM/YYYY", key="dem_date")
+    filtres = (texte, spec, med, jour_filtre)
+    if st.session_state.get("filtres_demandes") != filtres:
+        st.session_state.update(filtres_demandes=filtres, page_demandes=0)
+        st.session_state.pop("refus_demande", None)
+    page = st.session_state.get("page_demandes", 0)
+    taille = 8
+    liste, total = c.chercher_demandes(texte=texte, specialite=spec, medecin_id=med, d=jour_filtre, page=page, taille=taille)
+    nb_pages = max(1, (total + taille - 1)//taille)
+    if page >= nb_pages:
+        st.session_state.page_demandes = nb_pages - 1
+        st.rerun()
+    with st.container(key="carte_demandes"):
+        ui.titre(f"Demandes à traiter ({total})")
+        if not liste:
+            st.info("Aucune demande ne correspond à votre recherche.")
+        else:
+            for col, titre in zip(st.columns([2,2,1.6,1,1]), ["Patient", "Médecin", "Date et heure", "Confirmer", "Refuser"]):
+                col.markdown(f"**{titre}**")
+            st.divider()
+        for r in liste:
+            a,b,d,f,g = st.columns([2,2,1.6,1,1], vertical_alignment="center")
+            a.html(ui.personne(r["patient"]["nom"], r["patient"]["_id"], 38))
+            b.html(f'<b>{e(r["medecin"]["nom"])}</b><br>{e(r["medecin"]["specialite"])}')
+            d.html(f'{ui.date_fr(r["date"], True)}<br><b>{e(r["heure"])}</b>')
+            if f.button("Confirmer", type="primary", key=f"dem_ok_{r['_id']}", width="stretch"):
                 c.confirmer_rdv(r["_id"])
-
-                ui.message(
-                    "Rendez-vous confirmé"
-                )
-
+                ui.message("Rendez-vous confirmé.")
                 st.rerun()
-
-            if b.button(
-
-                "Refuser",
-
-                key=f"non_{r['_id']}",
-
-                width="stretch"
-
-            ):
-
-                c.annuler_rdv(r["_id"])
-
-                ui.message(
-                    "Demande refusée, créneau libéré"
-                )
-
+            if g.button("Refuser", key=f"dem_non_{r['_id']}", width="stretch"):
+                st.session_state.refus_demande = r["_id"]
                 st.rerun()
+            if st.session_state.get("refus_demande") == r["_id"]:
+                st.warning("Confirmer le refus ? Le créneau sera libéré.")
+                x,y = st.columns(2)
+                if x.button("Oui, refuser", key=f"refus_ok_{r['_id']}"):
+                    c.annuler_rdv(r["_id"])
+                    st.session_state.pop("refus_demande", None)
+                    ui.message("Demande refusée, créneau libéré.")
+                    st.rerun()
+                if y.button("Annuler", key=f"refus_non_{r['_id']}"):
+                    st.session_state.pop("refus_demande", None)
+                    st.rerun()
+            st.divider()
+        a,b,d,f = st.columns([3,1,1,1], vertical_alignment="center")
+        a.caption(f"{page*taille+1 if total else 0}–{min((page+1)*taille,total)} sur {total} demandes")
+        if b.button("Précédent", disabled=page==0, key="dem_prev", width="stretch"):
+            st.session_state.page_demandes -= 1
+            st.rerun()
+        d.markdown(f"**{page+1} / {nb_pages}**")
+        if f.button("Suivant", disabled=page+1>=nb_pages, key="dem_next", width="stretch"):
+            st.session_state.page_demandes += 1
+            st.rerun()
 
 
 # ==========================================
