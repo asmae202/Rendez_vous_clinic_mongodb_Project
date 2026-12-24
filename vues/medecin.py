@@ -6,7 +6,7 @@ import streamlit as st
 
 import ui
 from donnees_reference import SPECIALITES
-from vues.commun import afficher_historique, age, choisir_patient
+from vues.commun import afficher_historique, age
 
 
 def _formulaire(c, r):
@@ -29,9 +29,10 @@ def _formulaire(c, r):
 
 def agenda(c):
     ui.hero("Agenda du jour", "Vos rendez-vous, avec les allergies de chaque patient.", "medecins")
-    noms = {m["_id"]: f"{m['nom']} · {m['specialite']}" for m in c.medecins()}
     a, b = st.columns([2, 1])
-    medecin_id = a.selectbox("Médecin connecté", list(noms), format_func=noms.get)
+    medecin_id = st.session_state.compte_id
+    moi = c.medecin(medecin_id)
+    a.html(ui.personne(moi["nom"], moi["specialite"]))
     d = b.date_input("Jour", date.today(), format="DD/MM/YYYY")
     liste = c.agenda_du_jour(medecin_id, d)
     ouverts = [r for r in liste if r["statut"] in ("CONFIRME", "EN_ATTENTE")]
@@ -63,10 +64,20 @@ def agenda(c):
             _formulaire(c, par_id[choix])
 
 
+def _mes_patients(c):
+    """Un medecin ne choisit que parmi les patients qui ont un rendez-vous avec lui."""
+    liste = c.base.rendez_vous.aggregate([
+        {"$match": {"medecin._id": st.session_state.compte_id}},
+        {"$group": {"_id": "$patient._id", "nom": {"$first": "$patient.nom"}}},
+        {"$sort": {"nom": 1}}])
+    noms = {p["_id"]: f"{p['nom']} · {p['_id']}" for p in liste}
+    return st.selectbox("Mes patients", list(noms), format_func=noms.get)
+
+
 def dossier(c):
     ui.hero("Dossier patient", "Informations et historique des consultations.", "profil")
     with st.container(key="carte_choix"):
-        patient_id = choisir_patient(c, "med")
+        patient_id = _mes_patients(c)
     if patient_id:
         p = c.patient(patient_id)
         gauche, droite = st.columns([1, 2.6], gap="medium")

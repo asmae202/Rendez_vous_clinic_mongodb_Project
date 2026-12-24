@@ -29,48 +29,37 @@ def clinique():
     return Clinique()
 
 
-def changer_role():
-    st.session_state.page = next(iter(MENUS[st.session_state.role]))
-
-
-def navigation():
-    connecte = "patient_connecte" in st.session_state
-    a_connecter = st.session_state.role == "Patient" and not connecte
-    menu = {} if a_connecter else MENUS[st.session_state.role]
+def navigation(role):
     with st.container(key="nav", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
         st.html(f'<div class="cf-logo">{ui.LOGO}<span>Clinique<b>Flow</b></span></div>', width="content")
-        with st.container(horizontal=True, width="content", gap="small"):
-            for nom in menu:
-                actif = st.session_state.page == nom
-                if st.button(nom, key=f"menu_{nom}", type="primary" if actif else "secondary"):
-                    ui.aller(nom)
-        if st.session_state.role == "Patient" and connecte:
+        if role:
+            with st.container(horizontal=True, width="content", gap="small"):
+                for nom in MENUS[role]:
+                    actif = st.session_state.page == nom
+                    if st.button(nom, key=f"menu_{nom}", type="primary" if actif else "secondary"):
+                        ui.aller(nom)
             if st.button("Se déconnecter", key="sortir"):
                 login.deconnecter()
-        else:
-            st.selectbox("Espace", list(MENUS), key="role", on_change=changer_role, width=150,
-                         label_visibility="collapsed", help="Démonstration : choisissez l'interface à afficher")
 
 
 st.html(ui.CSS)
-st.session_state.setdefault("role", "Patient")
-st.session_state.setdefault("page", "Accueil")
+role = st.session_state.get("role")
+st.session_state.setdefault("page", "")
 st.session_state.setdefault("patient_id", "P00001")
-navigation()
+navigation(role)
 if "message" in st.session_state:
     st.toast(st.session_state.pop("message"), icon=":material/check_circle:")
 
-role = st.session_state.role
-pages = {**MENUS[role], **PAGES_CACHEES.get(role, {})}
 try:
     c = clinique()
     if c.base.medecins.estimated_document_count() == 0:
         st.warning("La base est vide. Lancez d'abord : python generation.py")
-    elif role == "Patient" and "patient_connecte" not in st.session_state:
+    elif not role:
         login.page(c)
     else:
         if role == "Patient":
-            st.session_state.patient_id = st.session_state.patient_connecte
+            st.session_state.patient_id = st.session_state.compte_id
+        pages = {**MENUS[role], **PAGES_CACHEES.get(role, {})}
         pages.get(st.session_state.page, next(iter(pages.values())))(c)
 except ErreurMetier as err:
     st.error(str(err))
