@@ -83,9 +83,20 @@ class Clinique:
                           "telephone": "$fiche.telephone", "allergies": "$fiche.allergies"}},
         ]))
 
-    def historique_patient(self, patient_id, limite=200):
-        """A4. Historique des consultations d'un patient, la plus recente en premier."""
-        return list(self.base.consultations.find({"patient_id": patient_id}).sort("date", -1).limit(limite))
+    def historique_patient(self, patient_id, limite=200, medecin_id=None):
+        """A4. Historique d'un patient, la plus recente en premier.
+        Avec medecin_id : seulement les consultations de ce medecin."""
+        filtre = {"patient_id": patient_id}
+        if medecin_id:
+            filtre["medecin._id"] = medecin_id
+        return list(self.base.consultations.find(filtre).sort("date", -1).limit(limite))
+
+    def mes_patients(self, medecin_id):
+        """Les patients qui ont un rendez-vous (non annule) avec ce medecin."""
+        return list(self.base.rendez_vous.aggregate([
+            {"$match": {"medecin._id": medecin_id, "statut": {"$ne": "ANNULE"}}},
+            {"$group": {"_id": "$patient._id", "nom": {"$first": "$patient.nom"}}},
+            {"$sort": {"nom": 1}}]))
 
     def consultations_par_specialite_et_mois(self, nb_mois=12):
         """A5. Nombre de consultations par specialite et par mois."""
@@ -123,23 +134,33 @@ class Clinique:
         if r.modified_count == 0:
             raise ErreurMetier("Ce rendez-vous n'est plus en attente.")
 
-    def marquer_absent(self, rdv_id):
-        r = self.base.rendez_vous.update_one({"_id": rdv_id, "statut": {"$in": ["EN_ATTENTE", "CONFIRME"]},
-                                              "date": {"$lte": jour(date.today())}}, {"$set": {"statut": "ABSENT"}})
-        if r.modified_count == 0:
-            raise ErreurMetier("Impossible de marquer ce rendez-vous comme absent.")
+    @staticmethod
+    def _deja_commence():
+        """Filtre : le rendez-vous a deja commence (date passee, ou heure passee aujourd'hui)."""
+        aujourdhui = jour(date.today())
+        return {"$or": [{"date": {"$lt": aujourdhui}},
+                        {"date": aujourdhui, "heure": {"$lte": datetime.now().strftime("%H:%M")}}]}
 
-    def terminer_consultation(self, rdv_id, diagnostic, medicaments, notes):
+    def marquer_absent(self, rdv_id, medecin_id):
+        r = self.base.rendez_vous.update_one(
+            {"_id": rdv_id, "medecin._id": medecin_id, "statut": {"$in": ["EN_ATTENTE", "CONFIRME"]},
+             **self._deja_commence()},
+            {"$set": {"statut": "ABSENT"}})
+        if r.modified_count == 0:
+            raise ErreurMetier("Impossible : le rendez-vous n'a pas commencé ou il est déjà traité.")
+
+    def terminer_consultation(self, rdv_id, medecin_id, diagnostic, medicaments, notes):
         """TRANSACTION : passer le rendez-vous a TERMINE ET creer la consultation."""
         if not diagnostic.strip():
             raise ErreurMetier("Le diagnostic est obligatoire.")
 
         def operations(session):
             rdv = self.base.rendez_vous.find_one_and_update(
-                {"_id": rdv_id, "statut": {"$in": ["EN_ATTENTE", "CONFIRME"]}, "date": {"$lte": jour(date.today())}},
+                {"_id": rdv_id, "medecin._id": medecin_id, "statut": {"$in": ["EN_ATTENTE", "CONFIRME"]},
+                 **self._deja_commence()},
                 {"$set": {"statut": "TERMINE"}}, session=session)
             if not rdv:
-                raise ErreurMetier("Cette consultation est déjà terminée ou n'a pas encore eu lieu.")
+                raise ErreurMetier("Impossible : le rendez-vous n'a pas commencé ou il est déjà traité.")
             self.base.consultations.insert_one({
                 "rdv_id": rdv_id, "patient_id": rdv["patient"]["_id"],
                 "medecin": {"_id": rdv["medecin"]["_id"], "nom": rdv["medecin"]["nom"]},
@@ -147,6 +168,23 @@ class Clinique:
                 "diagnostic": diagnostic.strip(), "medicaments": medicaments, "notes": notes.strip()}, session=session)
         with self.client.start_session() as session:
             session.with_transaction(operations)
+
+    def modifier_consultation(self, consultation, medecin_id, diagnostic, medicaments, notes):
+        """Corriger une consultation. L'ancienne version est gardee dans le tableau 'modifications'.
+        Un seul document est modifie : l'operation est atomique, pas besoin de transaction."""
+        if not diagnostic.strip():
+            raise ErreurMetier("Le diagnostic est obligatoire.")
+        anciennes = {k: consultation[k] for k in ("diagnostic", "medicaments", "notes")}
+        nouvelles = {"diagnostic": diagnostic.strip(), "medicaments": medicaments, "notes": notes.strip()}
+        if nouvelles == anciennes:
+            raise ErreurMetier("Rien n'a changé.")
+        r = self.base.consultations.update_one(
+            # le filtre sur les anciennes valeurs refuse d'ecraser une correction faite entre-temps
+            {"_id": consultation["_id"], "medecin._id": medecin_id, **anciennes},
+            {"$set": nouvelles, "$push": {"modifications": {"le": datetime.now(), "avant": anciennes}}})
+        if r.modified_count == 0:
+            raise ErreurMetier("Cette consultation a changé ou n'est pas la vôtre. Rechargez la page.")
+
 
     def rdv_du_patient(self, patient_id, a_venir=True, limite=20):
         filtre = {"patient._id": patient_id}
