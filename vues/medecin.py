@@ -7,6 +7,7 @@ import streamlit as st
 import ui
 from donnees_reference import SPECIALITES
 from schema import APRES_MIDI, MATIN
+from services import TYPES_DOCUMENT, verifier_fichier
 from vues.commun import age
 
 # Style propre a l'espace medecin. Il n'est charge que sur ces pages :
@@ -81,10 +82,75 @@ def _traitement(medicaments):
     return "".join(f'<span class="md-med">{e(m["nom"])} · {m["duree_jours"]} j</span>' for m in medicaments)
 
 
+def _champ_fichier(cle, libelle):
+    fichier = st.file_uploader(libelle, type=["pdf", "png", "jpg", "jpeg"], key=f"fichier_{cle}")
+    type_document = st.selectbox("Type du document", TYPES_DOCUMENT, key=f"type_{cle}") if fichier else None
+    return type_document, fichier
+
+
+def _liste_documents(c, patient_id, documents):
+    for x in documents:
+        m = x["metadata"]
+        a, b = st.columns([3, 1], vertical_alignment="center")
+        auteur = m["medecin"]["nom"] if m.get("medecin") else "Déposé par le patient"
+        a.html(f'<b>{e(x["filename"])}</b><div class="md-s">{e(m["type"])} · '
+               f'{ui.date_fr(x["uploadDate"], court=True)} · {e(auteur)}</div>')
+        b.download_button("Télécharger", c.lire_document(x["_id"], patient_id, st.session_state.compte_id),
+                          file_name=x["filename"], mime=m["mime"], key=f"dl_{x['_id']}", width="stretch",
+                          icon=":material/download:")
+
+
+def _documents(c, patient_id, medecin_id):
+    with st.container(key="carte_documents"):
+        documents = c.documents_patient(patient_id, medecin_id)
+        _sous_titre(f"Documents du patient ({len(documents)})")
+        if documents:
+            _liste_documents(c, patient_id, documents)
+        else:
+            st.caption("Aucun document.")
+    with st.container(key="carte_ajout"):
+        _sous_titre("Ajouter un document")
+        numero = st.session_state.get("envois", 0)     # nouveau champ vide apres chaque envoi
+        type_document, fichier = _champ_fichier(f"{patient_id}_{numero}", "PDF ou image, 5 Mo au maximum")
+        if fichier and st.button("Enregistrer le document", type="primary", icon=":material/upload:"):
+            c.ajouter_document(patient_id, medecin_id, type_document, fichier.name, fichier.getvalue())
+            st.session_state.envois = numero + 1
+            ui.message("Document ajouté au dossier")
+            st.rerun()
+
+
+def _rendez_vous(c, patient_id, medecin_id):
+    with st.container(key="carte_rdv"):
+        liste = c.historique_rdv(patient_id, medecin_id)
+        ui.tableau(["Date", "Heure", "Motif", "Statut"], [[
+            ui.date_fr(r["date"], court=True), r["heure"], e(r.get("motif") or "—"), ui.badge(r["statut"])]
+            for r in liste])
+
+
+def compte(c):
+    """Modifier son propre mot de passe."""
+    st.html(STYLE)
+    moi = c.medecin(st.session_state.compte_id)
+    _entete("Mon compte", f"{moi['nom']} · {moi['specialite']}")
+    with st.container(key="carte_compte"), st.form("mot_de_passe", clear_on_submit=True, border=False):
+        _sous_titre("Changer mon mot de passe")
+        ancien = st.text_input("Mot de passe actuel", type="password")
+        nouveau = st.text_input("Nouveau mot de passe (8 caractères minimum)", type="password")
+        confirmation = st.text_input("Confirmer le nouveau mot de passe", type="password")
+        if st.form_submit_button("Modifier le mot de passe", type="primary"):
+            if nouveau != confirmation:
+                st.error("Les deux nouveaux mots de passe sont différents.")
+            else:
+                c.changer_mot_de_passe(st.session_state.compte_id, ancien, nouveau)
+                st.success("Mot de passe modifié.")
+
+
 def _saisie(specialite, cle, ancienne=None):
     """Champs d'une consultation, avec une duree par medicament. Sert a creer et a corriger."""
     _, diagnostics, medicaments = SPECIALITES[specialite]
     ancienne = ancienne or {"diagnostic": None, "medicaments": [], "notes": ""}
+    compte_rendu = st.text_area("Contenu de la consultation", ancienne.get("compte_rendu", ""), max_chars=2000,
+                                key=f"cr_{cle}")
     durees = {m["nom"]: m["duree_jours"] for m in ancienne["medicaments"]}
     d = ancienne["diagnostic"]
     options = list(diagnostics) + ([d] if d and d not in diagnostics else [])
@@ -94,17 +160,23 @@ def _saisie(specialite, cle, ancienne=None):
                              accept_new_options=True, placeholder="Choisir ou écrire", key=f"meds_{cle}")
     traitement = [{"nom": m, "duree_jours": int(st.number_input(
         f"Durée de {m} (jours)", 1, 365, int(durees.get(m, 7)), key=f"duree_{cle}_{m}"))} for m in choisis]
-    notes = st.text_area("Notes", ancienne["notes"], max_chars=500, key=f"notes_{cle}")
-    return diagnostic or "", traitement, notes
+    notes = st.text_area("Observations", ancienne["notes"], max_chars=500, key=f"notes_{cle}")
+    return diagnostic or "", traitement, notes, compte_rendu
 
 
 def _formulaire(c, r):
     """Terminer la consultation : statut TERMINE + nouvelle consultation, dans une transaction."""
     medecin_id = st.session_state.compte_id
     saisie = _saisie(r["medecin"]["specialite"], r["_id"])
+    type_document, fichier = _champ_fichier(f"rdv_{r['_id']}", "Joindre un fichier (facultatif)")
     if st.button("Terminer la consultation", key=f"fin_{r['_id']}", type="primary",
                  icon=":material/check:", width="stretch"):
-        c.terminer_consultation(r["_id"], medecin_id, *saisie)
+        if fichier:                       # fichier controle AVANT d'enregistrer la consultation
+            verifier_fichier(fichier.name, fichier.getvalue())
+        consultation_id = c.terminer_consultation(r["_id"], medecin_id, *saisie)
+        if fichier:
+            c.ajouter_document(r["patient"]["_id"], medecin_id, type_document, fichier.name, fichier.getvalue(),
+                               consultation_id)
         ui.message("Consultation enregistrée")
         st.rerun()
     with st.popover("Patient absent", width="stretch", icon=":material/person_off:"):
@@ -121,8 +193,9 @@ def _commence(r):
 
 
 ICONES = {"CONFIRME": ":green[:material/schedule:]", "EN_ATTENTE": ":orange[:material/hourglass_top:]",
-          "TERMINE": ":blue[:material/check_circle:]", "ABSENT": ":gray[:material/person_off:]"}
-FILTRES = {"Tous": None, "À voir": ("CONFIRME", "EN_ATTENTE"), "Terminés": ("TERMINE",), "Absents": ("ABSENT",)}
+          "TERMINE": ":blue[:material/check_circle:]", "ABSENT": ":gray[:material/person_off:]",
+          "ANNULE": ":red[:material/cancel:]"}
+FILTRES = {"Tous": None, "À voir": ("CONFIRME", "EN_ATTENTE"), "Terminés": ("TERMINE",), "Absents": ("ABSENT",), "Annulés": ("ANNULE",)}
 
 
 def _prochain(r):
@@ -142,7 +215,13 @@ def _consultation(c, medecin_id, r, d):
         x = precedentes[0]
         with st.expander(f"Dernière visite : {ui.date_fr(x['date'], court=True)} · {x['diagnostic']}"):
             st.html(_traitement(x["medicaments"]) + f'<div class="md-n">{e(x["notes"])}</div>')
-    if r["statut"] == "TERMINE":
+    documents = c.documents_patient(r["patient"]["_id"], medecin_id) if r["statut"] != "ANNULE" else []
+    if documents:
+        with st.expander(f"Documents du patient ({len(documents)})"):
+            _liste_documents(c, r["patient"]["_id"], documents)
+    if r["statut"] == "ANNULE":
+        st.info("Rendez-vous annulé.", icon=":material/cancel:")
+    elif r["statut"] == "TERMINE":
         st.success("Consultation terminée.", icon=":material/check_circle:")
     elif r["statut"] == "ABSENT":
         st.info("Patient marqué absent.", icon=":material/person_off:")
@@ -153,7 +232,8 @@ def _consultation(c, medecin_id, r, d):
 
 
 def _jour(c, medecin_id, d):
-    liste = c.agenda_du_jour(medecin_id, d)
+    tout = c.agenda_du_jour(medecin_id, d, avec_annules=True)
+    liste = [r for r in tout if r["statut"] != "ANNULE"]           # les compteurs ignorent les annules
     ouverts = [r for r in liste if r["statut"] in ("CONFIRME", "EN_ATTENTE")]
     faits = sum(r["statut"] == "TERMINE" for r in liste)
     absents = sum(r["statut"] == "ABSENT" for r in liste)
@@ -162,7 +242,7 @@ def _jour(c, medecin_id, d):
             f'<div><span>Rendez-vous</span><b>{len(liste)}</b></div><div><span>À voir</span><b>{len(ouverts)}</b></div>'
             f'<div><span>Terminés</span><b>{faits}</b></div>'
             f'<div><span>Journée traitée</span><b>{part} %</b><div class="md-bar"><i style="width:{part}%"></i></div></div></div>')
-    if not liste:
+    if not tout:
         with st.container(key="carte_vide"):
             st.info("Aucun rendez-vous ce jour-là. Choisissez une autre date.", icon=":material/event_busy:")
         return
@@ -173,7 +253,7 @@ def _jour(c, medecin_id, d):
         st.html(f'<div class="md-t">{ui.date_fr(d)}</div>')
         filtre = st.segmented_control("Filtre", list(FILTRES), default="Tous", key="filtre_rdv",
                                       label_visibility="collapsed") or "Tous"
-        visibles = [r for r in liste if not FILTRES[filtre] or r["statut"] in FILTRES[filtre]]
+        visibles = [r for r in tout if not FILTRES[filtre] or r["statut"] in FILTRES[filtre]]
         ids = [r["_id"] for r in visibles]
         if st.session_state.get("rdv_choisi") not in ids:
             a_voir = [r["_id"] for r in visibles if r["statut"] in ("CONFIRME", "EN_ATTENTE")]
@@ -259,6 +339,7 @@ def _historique(liste):
             return
         st.html('<div class="md-tl">' + "".join(
             f'<div class="md-ev2"><div class="d">{ui.date_fr(x["date"])}</div><div class="x">{e(x["diagnostic"])}</div>'
+            f'<div class="md-n">{e(x.get("compte_rendu", ""))}</div>'
             f'<div>{_traitement(x["medicaments"])}</div><div class="md-n">{e(x["notes"])}</div></div>' for x in liste) + "</div>")
 
 
@@ -284,7 +365,13 @@ def dossier(c):
                  ("Dernier diagnostic", liste[0]["diagnostic"] if liste else "—")]
         st.html('<div class="md-p">' + "".join(f"<div><small>{t}</small><b>{e(str(v))}</b></div>" for t, v in infos) + "</div>")
         _allergies(p["allergies"])
-    historique, correction = st.tabs(["Historique", "Corriger une consultation"])
+    historique, documents, rendez_vous, correction = st.tabs(
+        ["Comptes rendus", "Documents", "Rendez-vous", "Corriger une consultation"])
+    with documents:
+        if patient_id in noms:
+            _documents(c, patient_id, medecin_id)
+    with rendez_vous:
+        _rendez_vous(c, patient_id, medecin_id)
     with historique:
         _historique(liste)
     with correction:
