@@ -41,3 +41,6 @@ FICHIERS
    E9_sharding.txt         etude du sharding
 
 LIMITE CONNUE : pas de mot de passe. On choisit l'utilisateur dans une liste, pour la demonstration.
+ 
+COMPTES : apres generation.py, lancer python creer_compte.py 
+et creer M01, secretaire et admin. Patient : Activer mon compte. 
