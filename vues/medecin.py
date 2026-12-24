@@ -6,7 +6,48 @@ import streamlit as st
 
 import ui
 from donnees_reference import SPECIALITES
-from vues.commun import afficher_historique, age
+from vues.commun import age
+
+# Style propre a l'espace medecin : sobre et compact. Il n'est charge que sur ces pages,
+# les autres espaces gardent le theme commun (ui.py).
+STYLE = """<style>
+[data-testid="stAppViewContainer"]{background:#f6f8f9}
+[data-testid="stAppViewContainer"]::after{display:none}
+.stMainBlockContainer{max-width:1200px;padding-bottom:3rem}
+.st-key-nav,[class*="st-key-carte"]{background:#fff;border:1px solid #e3e9ec;border-radius:12px;box-shadow:none}
+[class*="st-key-carte"]{padding:1.1rem 1.25rem}
+.st-key-nav button,button[kind="primary"],button[kind="secondary"]{border-radius:8px!important}
+.md-h{font-size:1.55rem;font-weight:750;color:#101a33;line-height:1.2}
+.md-s{color:#64708a;font-size:.95rem}
+.md-t{font-weight:700;font-size:1.02rem;color:#101a33;margin-bottom:.5rem}
+.md-k{display:grid;grid-template-columns:repeat(3,1fr);background:#fff;border:1px solid #e3e9ec;border-radius:12px}
+.md-k div{padding:.7rem 1.25rem;border-left:1px solid #e3e9ec}.md-k div:first-child{border-left:none}
+.md-k b{display:block;font-size:1.5rem;font-weight:750;color:#101a33;line-height:1.2}.md-k span{color:#64708a;font-size:.88rem}
+.md-al{background:#fdecee;border:1px solid #f6c9cf;border-radius:8px;padding:.55rem .8rem;color:#8a1628;font-size:.92rem}
+.md-ok{background:#f3f6f7;border-radius:8px;padding:.55rem .8rem;color:#64708a;font-size:.92rem}
+.md-p{display:flex;flex-wrap:wrap;align-items:center;gap:1rem 2.4rem}
+.md-p small{display:block;color:#64708a;font-size:.8rem}.md-p b{color:#101a33;font-weight:650}
+.cf-t th{background:transparent;color:#64708a;font-weight:600;font-size:.82rem;border-bottom:1px solid #e3e9ec;border-radius:0!important}
+.cf-t td{padding:.6rem .8rem;vertical-align:middle}
+.st-key-carte_semaine .cf-t{table-layout:fixed;min-width:560px}
+.st-key-carte_semaine .cf-t th:first-child{width:14%}.st-key-carte_semaine .cf-t th:nth-child(2){width:36%}
+.st-key-carte_semaine .cf-t th:nth-child(3){width:34%}
+</style>"""
+
+
+def _entete(titre, sous):
+    st.html(f'<div class="md-h">{e(titre)}</div><div class="md-s">{e(sous)}</div>')
+
+
+def _sous_titre(texte):
+    st.html(f'<div class="md-t">{e(texte)}</div>')
+
+
+def _allergies(liste):
+    if liste:
+        st.html(f'<div class="md-al"><b>Allergies :</b> {e(", ".join(liste))}</div>')
+    else:
+        st.html('<div class="md-ok">Aucune allergie connue</div>')
 
 
 def _saisie(specialite, cle, ancienne=None):
@@ -51,34 +92,32 @@ def _commence(r):
 def _jour(c, medecin_id, d):
     liste = c.agenda_du_jour(medecin_id, d)
     ouverts = [r for r in liste if r["statut"] in ("CONFIRME", "EN_ATTENTE")]
-    k1, k2, k3 = st.columns(3)
-    with k1:
-        ui.chiffre("m1", "calendrier", len(liste), "Rendez-vous")
-    with k2:
-        ui.chiffre("m2", "patients", len(ouverts), "À voir")
-    with k3:
-        ui.chiffre("m3", "coeur", sum(r["statut"] == "TERMINE" for r in liste), "Consultations terminées")
-    gauche, droite = st.columns([1.9, 1], gap="medium")
+    chiffres = [(len(liste), "Rendez-vous"), (len(ouverts), "À voir"),
+                (sum(r["statut"] == "TERMINE" for r in liste), "Terminés")]
+    st.html('<div class="md-k">' + "".join(f"<div><b>{n}</b><span>{t}</span></div>" for n, t in chiffres) + "</div>")
+    gauche, droite = st.columns([1.75, 1], gap="medium")
     with gauche, st.container(key="carte_agenda"):
-        ui.titre(ui.date_fr(d))
+        _sous_titre(ui.date_fr(d))
         if liste:
             ui.tableau(["Heure", "Patient", "Motif", "Allergies", "Statut"], [[
-                f"<b>{r['heure']}</b>", ui.personne(r["patient"]["nom"], r["telephone"], 38), e(r.get("motif", "")),
-                ui.etiquettes(r["allergies"], "rouge"), ui.badge(r["statut"])] for r in liste])
+                f"<b>{r['heure']}</b>",
+                f'<b>{e(r["patient"]["nom"])}</b><br><span class="md-s">{e(r["telephone"])}</span>',
+                e(r.get("motif", "")),
+                ui.etiquettes(r["allergies"], "rouge", "—"), ui.badge(r["statut"])] for r in liste])
         else:
             st.info("Aucun rendez-vous ce jour-là.")
     with droite, st.container(key="carte_consultation"):
-        ui.titre("Consultation")
+        _sous_titre("Consultation")
         commences = [r for r in ouverts if _commence(r)]
         if not ouverts:
-            st.info("Aucun patient à voir.")
+            st.caption("Aucun patient à voir.")
         elif not commences:
-            st.info(f"La consultation pourra être remplie à partir du {ui.date_fr(d, court=True)} "
-                    f"à {ouverts[0]['heure']}.")
+            st.caption(f"Disponible à partir du {ui.date_fr(d, court=True)} à {ouverts[0]['heure']}.")
         else:
             par_id = {r["_id"]: r for r in commences}
             choix = st.selectbox("Patient", list(par_id),
                                  format_func=lambda i: f"{par_id[i]['heure']} · {par_id[i]['patient']['nom']}")
+            _allergies(par_id[choix]["allergies"])
             _formulaire(c, par_id[choix])
 
 
@@ -86,7 +125,7 @@ def _semaine(c, medecin_id, d):
     lundi = d - timedelta(days=d.weekday())
     liste = c.rdv_semaine(medecin_id, lundi, ["EN_ATTENTE", "CONFIRME", "TERMINE", "ABSENT"])
     with st.container(key="carte_semaine"):
-        ui.titre(f"Semaine du {ui.date_fr(lundi)} : {len(liste)} rendez-vous")
+        _sous_titre(f"Semaine du {ui.date_fr(lundi).lower()} · {len(liste)} rendez-vous")
         par_jour = {}
         for r in liste:
             par_jour.setdefault(r["date"].date(), []).append(r)
@@ -103,11 +142,12 @@ def _semaine(c, medecin_id, d):
 
 
 def agenda(c):
-    ui.hero("Mon agenda", "Vos rendez-vous du jour ou de la semaine.", "medecins")
+    st.html(STYLE)
     medecin_id = st.session_state.compte_id
     moi = c.medecin(medecin_id)
-    a, b, x = st.columns([2, 1, 1], vertical_alignment="bottom")
-    a.html(ui.personne(moi["nom"], moi["specialite"]))
+    a, b, x = st.columns([2.4, 1, 1], vertical_alignment="bottom")
+    with a:
+        _entete("Agenda", f"{moi['nom']} · {moi['specialite']}")
     vue = b.segmented_control("Vue", ["Jour", "Semaine"], default="Jour", key="vue_agenda") or "Jour"
     d = x.date_input("Date", date.today(), format="DD/MM/YYYY")
     (_jour if vue == "Jour" else _semaine)(c, medecin_id, d)
@@ -116,9 +156,9 @@ def agenda(c):
 def _corriger(c, patient_id, medecin_id):
     miennes = {str(x["_id"]): x for x in c.historique_patient(patient_id, medecin_id=medecin_id)}
     if not miennes:
+        st.caption("Aucune consultation à corriger.")
         return
     with st.container(key="carte_correction"):
-        ui.titre("Corriger une consultation")
         choix = st.selectbox("Consultation", list(miennes), index=None, placeholder="Choisir une consultation",
                              format_func=lambda i: f"{ui.date_fr(miennes[i]['date'], court=True)} · {miennes[i]['diagnostic']}",
                              key=f"corr_{patient_id}")
@@ -136,21 +176,37 @@ def _corriger(c, patient_id, medecin_id):
             st.rerun()
 
 
+def _historique(c, patient_id, medecin_id):
+    """A4 : historique des consultations du patient chez ce medecin."""
+    liste = c.historique_patient(patient_id, medecin_id=medecin_id)
+    with st.container(key="carte_dossier"):
+        if not liste:
+            st.caption("Aucune consultation avec vous pour le moment.")
+            return
+        ui.tableau(["Date", "Diagnostic", "Traitement", "Notes"], [[
+            ui.date_fr(x["date"], court=True), f"<b>{e(x['diagnostic'])}</b>",
+            "<br>".join(f"{e(m['nom'])} · {m['duree_jours']} j" for m in x["medicaments"]) or "—",
+            e(x["notes"]) or "—"] for x in liste])
+
+
 def dossier(c):
-    ui.hero("Dossier patient", "Informations et historique de vos consultations.", "profil")
+    st.html(STYLE)
     medecin_id = st.session_state.compte_id
-    with st.container(key="carte_choix"):
-        noms = {p["_id"]: f"{p['nom']} · {p['_id']}" for p in c.mes_patients(medecin_id)}
-        patient_id = st.selectbox("Mes patients", list(noms), format_func=noms.get)
-    if patient_id:
-        p = c.patient(patient_id)
-        gauche, droite = st.columns([1, 2.6], gap="medium")
-        with gauche, st.container(key="carte_fiche"):
-            st.html(ui.personne(p["nom"], p["_id"], 58))
-            ui.details([("Âge", f"{age(p)} ans"), ("Sexe", "Femme" if p["sexe"] == "F" else "Homme"),
-                        ("Téléphone", p["telephone"]), ("Ville", p["ville"])])
-            st.html("<b>Allergies</b><br>" + ui.etiquettes(p["allergies"], "rouge"))
-        with droite:
-            with st.container(key="carte_dossier"):
-                afficher_historique(c, patient_id, medecin_id)
-            _corriger(c, patient_id, medecin_id)
+    a, b = st.columns([1.6, 1], vertical_alignment="bottom")
+    with a:
+        _entete("Dossier patient", "Vos consultations avec ce patient.")
+    noms = {p["_id"]: f"{p['nom']} · {p['_id']}" for p in c.mes_patients(medecin_id)}
+    patient_id = b.selectbox("Mes patients", list(noms), format_func=noms.get)
+    if not patient_id:
+        return
+    p = c.patient(patient_id)
+    with st.container(key="carte_fiche"):
+        infos = [("Patient", p["nom"]), ("Âge", f"{age(p)} ans"), ("Sexe", "Femme" if p["sexe"] == "F" else "Homme"),
+                 ("Téléphone", p["telephone"]), ("Ville", p["ville"])]
+        st.html('<div class="md-p">' + "".join(f"<div><small>{t}</small><b>{e(v)}</b></div>" for t, v in infos) + "</div>")
+        _allergies(p["allergies"])
+    historique, correction = st.tabs(["Historique", "Corriger une consultation"])
+    with historique:
+        _historique(c, patient_id, medecin_id)
+    with correction:
+        _corriger(c, patient_id, medecin_id)
