@@ -9,8 +9,12 @@ from pymongo.errors import DuplicateKeyError
 
 import ui
 
-PREMIERE_PAGE = {"Patient": "Accueil", "Médecin": "Agenda du jour", "Secrétaire": "Planning", "Admin": "Dashboard"}
-
+PREMIERE_PAGE = {
+    "Patient": "Accueil",
+    "Médecin": "Agenda du jour",
+    "Secrétaire": "Dashboard",
+    "Admin": "Dashboard"
+}
 
 def hacher(mot_de_passe, sel):
     return hashlib.pbkdf2_hmac("sha256", mot_de_passe.encode(), sel, 200_000)

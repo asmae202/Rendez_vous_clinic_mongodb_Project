@@ -1,14 +1,584 @@
 """Interface SECRETAIRE : planning, prise de rendez-vous (A1, A2), patients."""
-from datetime import date, timedelta
+"""Interface SECRETAIRE : dashboard, planning, rendez-vous, patients."""
+
+from datetime import date, timedelta, datetime
 from html import escape as e
 
 import streamlit as st
+import plotly.express as px
+import plotly.graph_objects as go
+import pandas as pd
 
 import ui
 from donnees_reference import ALLERGIES, SPECIALITES, VILLES
 from schema import APRES_MIDI, MATIN
 from vues.commun import age, choisir_creneau, choisir_patient
 
+
+def _dashboard_style():
+    st.html("""
+    <style>
+        .sec-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin: 12px 0 26px;
+            gap: 20px;
+            flex-wrap: wrap;
+        }
+
+        .sec-header h1 {
+            color: #142238;
+            font-size: 32px;
+            font-weight: 800;
+            margin: 0;
+        }
+
+        .sec-header p {
+            color: #64748b;
+            font-size: 15px;
+            margin: 6px 0 0;
+        }
+
+        .sec-date {
+            background: white;
+            border: 1px solid #dcebe5;
+            padding: 12px 20px;
+            border-radius: 12px;
+            color: #087f5b;
+            font-size: 14px;
+            font-weight: 600;
+        }
+
+        .sec-kpi {
+            background: white;
+            border: 1px solid #e4eeea;
+            border-radius: 18px;
+            padding: 20px;
+            min-height: 165px;
+            box-shadow: 0 5px 20px rgba(20, 60, 45, .04);
+            transition: transform .2s, box-shadow .2s;
+        }
+
+        .sec-kpi:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 10px 25px rgba(20, 60, 45, .09);
+        }
+
+        .sec-kpi-top {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+        }
+
+        .sec-kpi-label {
+            color: #64748b;
+            font-size: 14px;
+            font-weight: 500;
+        }
+
+        .sec-kpi-icon {
+            width: 44px;
+            height: 44px;
+            border-radius: 12px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+
+        .sec-kpi-icon svg {
+            width: 23px;
+            height: 23px;
+        }
+
+        .sec-kpi-value {
+            font-size: 36px;
+            font-weight: 800;
+            color: #142238;
+            line-height: 1.3;
+            margin-top: 8px;
+        }
+
+        .sec-kpi-sub {
+            font-size: 12px;
+            color: #94a3b8;
+            margin-top: 5px;
+        }
+
+        .sec-progress {
+            height: 5px;
+            background: #edf2f0;
+            border-radius: 10px;
+            margin-top: 15px;
+            overflow: hidden;
+        }
+
+        .sec-progress div {
+            height: 100%;
+            border-radius: 10px;
+        }
+
+        .sec-alert {
+            display: flex;
+            align-items: center;
+            gap: 16px;
+            padding: 16px;
+            background: #fff9ed;
+            border: 1px solid #f5e3bc;
+            border-radius: 14px;
+            margin-bottom: 10px;
+        }
+
+        .sec-alert-number {
+            color: #b7791f;
+            font-size: 30px;
+            font-weight: 800;
+        }
+
+        .sec-alert-text {
+            color: #795b25;
+            font-size: 13px;
+        }
+
+        .sec-time {
+            background: #e5f5ee;
+            color: #087f5b;
+            padding: 7px 12px;
+            border-radius: 8px;
+            font-weight: 700;
+            font-size: 13px;
+        }
+    </style>
+    """)
+
+
+def _kpi(titre, valeur, couleur, fond, icone, total, sous_titre):
+    pourcentage = min(100, valeur / total * 100) if total else 0
+
+    icones = {
+        "calendar": """
+            <rect x="3" y="5" width="18" height="16" rx="2"/>
+            <path d="M16 3v4M8 3v4M3 10h18"/>
+        """,
+        "check": """
+            <circle cx="12" cy="12" r="9"/>
+            <path d="m8 12 3 3 5-6"/>
+        """,
+        "clock": """
+            <circle cx="12" cy="12" r="9"/>
+            <path d="M12 7v5l3 2"/>
+        """,
+        "cancel": """
+            <circle cx="12" cy="12" r="9"/>
+            <path d="m9 9 6 6m0-6-6 6"/>
+        """
+    }
+
+    st.html(f"""
+        <div class="sec-kpi">
+            <div class="sec-kpi-top">
+                <span class="sec-kpi-label">{e(titre)}</span>
+                <div class="sec-kpi-icon"
+                     style="background:{fond};color:{couleur}">
+                    <svg viewBox="0 0 24 24"
+                         fill="none"
+                         stroke="currentColor"
+                         stroke-width="1.8"
+                         stroke-linecap="round"
+                         stroke-linejoin="round">
+                        {icones[icone]}
+                    </svg>
+                </div>
+            </div>
+
+            <div class="sec-kpi-value">{valeur}</div>
+            <div class="sec-kpi-sub">{e(sous_titre)}</div>
+
+            <div class="sec-progress">
+                <div style="width:{pourcentage}%;
+                            background:{couleur}">
+                </div>
+            </div>
+        </div>
+    """)
+
+
+def dashboard(c):
+
+    _dashboard_style()
+
+    # ==========================================
+    # 1. RECUPERATION DES DONNEES MONGODB
+    # ==========================================
+
+    aujourd_hui = datetime.combine(
+        date.today(), datetime.min.time()
+    )
+
+    demain = aujourd_hui + timedelta(days=1)
+
+    rdvs = c.base.rendez_vous
+
+    filtre_jour = {
+        "date": {
+            "$gte": aujourd_hui,
+            "$lt": demain
+        }
+    }
+
+    pipeline = [
+        {"$match": filtre_jour},
+        {
+            "$group": {
+                "_id": "$statut",
+                "total": {"$sum": 1}
+            }
+        }
+    ]
+
+    stats = {
+        r["_id"]: r["total"]
+        for r in rdvs.aggregate(pipeline)
+    }
+
+    total = sum(stats.values())
+    confirmes = stats.get("CONFIRME", 0)
+    termines = stats.get("TERMINE", 0)
+    annules = stats.get("ANNULE", 0)
+    attente = c.nb_en_attente()
+
+    # ==========================================
+    # 2. EN-TETE
+    # ==========================================
+
+    st.html(f"""
+        <div class="sec-header">
+            <div>
+                <h1>Bonjour, Secrétaire !</h1>
+                <p>Voici l'activité de votre clinique aujourd'hui.</p>
+            </div>
+            <div class="sec-date">
+                {ui.date_fr(date.today())}
+            </div>
+        </div>
+    """)
+
+    # ==========================================
+    # 3. CARTES STATISTIQUES
+    # ==========================================
+
+    a, b, d, f = st.columns(4, gap="medium")
+
+    with a:
+        _kpi(
+            "Rendez-vous du jour", total,
+            "#087f5b", "#e5f5ee",
+            "calendar", total,
+            "Total des réservations"
+        )
+
+    with b:
+        _kpi(
+            "Confirmés", confirmes,
+            "#2563eb", "#eaf1ff",
+            "check", total,
+            "Réservations validées"
+        )
+
+    with d:
+        _kpi(
+            "Terminés", termines,
+            "#64748b", "#eef2f6",
+            "clock", total,
+            "Consultations terminées"
+        )
+
+    with f:
+        _kpi(
+            "Annulés", annules,
+            "#dc2626", "#fce8e8",
+            "cancel", total,
+            "Réservations annulées"
+        )
+
+    st.write("")
+
+    # ==========================================
+    # 4. GRAPHIQUE DE LA SEMAINE
+    # ==========================================
+
+    lundi = aujourd_hui - timedelta(
+        days=aujourd_hui.weekday()
+    )
+
+    dimanche = lundi + timedelta(days=7)
+
+    pipeline_semaine = [
+        {
+            "$match": {
+                "date": {
+                    "$gte": lundi,
+                    "$lt": dimanche
+                }
+            }
+        },
+        {
+            "$group": {
+                "_id": {
+                    "$dateToString": {
+                        "format": "%Y-%m-%d",
+                        "date": "$date"
+                    }
+                },
+                "total": {"$sum": 1}
+            }
+        },
+        {"$sort": {"_id": 1}}
+    ]
+
+    resultats = {
+        r["_id"]: r["total"]
+        for r in rdvs.aggregate(pipeline_semaine)
+    }
+
+    jours = [
+        "Lun", "Mar", "Mer",
+        "Jeu", "Ven", "Sam"
+    ]
+
+    valeurs = [
+        resultats.get(
+            (lundi + timedelta(days=i)).strftime("%Y-%m-%d"),
+            0
+        )
+        for i in range(6)
+    ]
+
+    gauche, droite = st.columns([1.6, 1], gap="medium")
+
+    with gauche, st.container(key="carte_activite"):
+
+        ui.titre("Activité de la semaine")
+        st.caption("Nombre de rendez-vous par jour")
+
+        couleurs = [
+            "#087f5b" if i == aujourd_hui.weekday()
+            else "#b5e5d2"
+            for i in range(6)
+        ]
+
+        fig = go.Figure(go.Bar(
+            x=jours,
+            y=valeurs,
+            marker_color=couleurs,
+            text=valeurs,
+            textposition="outside",
+            hovertemplate="%{x} : %{y} rendez-vous<extra></extra>"
+        ))
+
+        fig.update_layout(
+            height=280,
+            margin=dict(l=10, r=10, t=30, b=10),
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            font=dict(color="#64748b"),
+            showlegend=False,
+            bargap=0.45,
+            xaxis=dict(showgrid=False, fixedrange=True),
+            yaxis=dict(
+                gridcolor="#edf2f0",
+                fixedrange=True,
+                range=[0, max(valeurs + [1]) * 1.25]
+            )
+        )
+
+        st.plotly_chart(
+            fig,
+            use_container_width=True,
+            config={"displayModeBar": False}
+        )
+
+    # ==========================================
+    # 5. REPARTITION DES STATUTS
+    # ==========================================
+
+    with droite, st.container(key="carte_statuts"):
+
+        ui.titre("Statut des rendez-vous")
+        st.caption("Répartition de la journée")
+
+        palette = {
+            "CONFIRME": "#087f5b",
+            "EN_ATTENTE": "#eab308",
+            "TERMINE": "#64748b",
+            "ANNULE": "#ef4444"
+        }
+
+        labels = [
+            ui.STATUTS.get(s, (s, ""))[0]
+            for s in stats
+        ]
+
+        if total:
+
+            fig2 = go.Figure(go.Pie(
+                labels=labels,
+                values=list(stats.values()),
+                hole=0.76,
+                marker=dict(
+                    colors=[
+                        palette.get(s, "#94a3b8")
+                        for s in stats
+                    ],
+                    line=dict(color="white", width=3)
+                ),
+                textinfo="none",
+                sort=False,
+                hovertemplate="%{label}: %{value}<extra></extra>"
+            ))
+
+            fig2.update_layout(
+                height=280,
+                margin=dict(l=10, r=10, t=10, b=10),
+                paper_bgcolor="rgba(0,0,0,0)",
+                font=dict(color="#64748b"),
+                legend=dict(
+                    orientation="h",
+                    x=0.5,
+                    xanchor="center",
+                    y=-0.1
+                ),
+                annotations=[
+                    dict(
+                        text=f"<b>{total}</b>",
+                        x=0.5, y=0.56,
+                        font_size=30,
+                        font_color="#142238",
+                        showarrow=False
+                    ),
+                    dict(
+                        text="Rendez-vous",
+                        x=0.5, y=0.42,
+                        font_size=12,
+                        showarrow=False
+                    )
+                ]
+            )
+
+            st.plotly_chart(
+                fig2,
+                use_container_width=True,
+                config={"displayModeBar": False}
+            )
+
+        else:
+            st.info("Aucun rendez-vous aujourd'hui.")
+
+    # ==========================================
+    # 6. PROCHAINS RENDEZ-VOUS
+    # ==========================================
+
+    gauche, droite = st.columns([1.8, 1], gap="medium")
+
+    with gauche, st.container(key="carte_prochains"):
+
+        ui.titre("Prochains rendez-vous")
+
+        maintenant = datetime.now().strftime("%H:%M")
+
+        prochains = list(
+            rdvs.find({
+                **filtre_jour,
+                "heure": {"$gte": maintenant},
+                "statut": "CONFIRME"
+            }).sort("heure", 1).limit(6)
+        )
+
+        if prochains:
+
+            lignes = []
+
+            for r in prochains:
+
+                lignes.append([
+                    f'<span class="sec-time">{e(r["heure"])}</span>',
+
+                    ui.personne(
+                        r["patient"]["nom"],
+                        r["patient"]["_id"],
+                        34
+                    ),
+
+                    e(r["medecin"]["nom"]),
+
+                    ui.badge(r["statut"])
+                ])
+
+            ui.tableau(
+                ["Heure", "Patient", "Médecin", "Statut"],
+                lignes
+            )
+
+        else:
+            st.info("Aucun prochain rendez-vous confirmé.")
+
+        if st.button(
+            "Voir tout le planning",
+            key="dash_planning",
+            width="stretch"
+        ):
+            ui.aller("Planning")
+
+    # ==========================================
+    # 7. DEMANDES ET ACTIONS RAPIDES
+    # ==========================================
+
+    with droite:
+
+        with st.container(key="carte_resume"):
+
+            ui.titre("Demandes en attente")
+
+            st.html(f"""
+                <div class="sec-alert">
+                    <div class="sec-alert-number">
+                        {attente}
+                    </div>
+                    <div class="sec-alert-text">
+                        Demandes de rendez-vous<br>
+                        à confirmer ou à refuser
+                    </div>
+                </div>
+            """)
+
+            if st.button(
+                "Gérer les demandes",
+                type="primary",
+                key="dash_demandes",
+                width="stretch"
+            ):
+                ui.aller("Planning")
+
+        with st.container(key="carte_actions"):
+
+            ui.titre("Actions rapides")
+
+            if st.button(
+                "Nouveau rendez-vous",
+                icon=":material/calendar_add_on:",
+                key="dash_nouveau",
+                width="stretch"
+            ):
+                ui.aller("Nouveau rendez-vous")
+
+            if st.button(
+                "Gérer les patients",
+                icon=":material/group:",
+                key="dash_patients",
+                width="stretch"
+            ):
+                ui.aller("Patients")
 
 def _grille(rdvs, lundi):
     """Planning de la semaine, du lundi au samedi."""
