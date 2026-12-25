@@ -1391,111 +1391,380 @@ def demandes(c):
 # ==========================================
 
 def nouveau_rdv(c):
+    """A1 / A2 : réserver un créneau libre pour un patient, avec la transaction existante."""
+    # Traiter les changements avant la création des widgets Streamlit.
+    nouveau_patient_id = st.session_state.pop("nr_nouveau_patient", None)
+    if nouveau_patient_id:
+        st.session_state["nr_recherche"] = str(nouveau_patient_id)
+        st.session_state["nr_patient"] = nouveau_patient_id
 
-    ui.hero(
+    if st.session_state.pop("nr_reinitialiser", False):
+        st.session_state["nr_patient"] = None
+        st.session_state["nr_motif"] = ""
+        st.session_state["nr_heure"] = None
 
-        "Nouveau rendez-vous",
+    st.html("""
+    <style>
+      .st-key-nr_banniere .cf-hero { min-height: 122px; padding: 0.7rem 0.4rem; }
+      .st-key-nr_banniere .cf-hero .t { font-size: 1.85rem; }
+      .sec-nr-patient {
+          display:flex; align-items:center; gap:10px; background:#e5f5ee;
+          border:1px solid #d6ebe1; border-radius:12px; padding:10px;
+          color:#087f5b; font-size:13px;
+      }
+      .sec-nr-patient b { color:#075b43; font-size:14px; }
+      .sec-nr-resume {
+          border:1px solid #dcebe5; border-radius:12px; padding:12px;
+          background:#f9fcfb; color:#142238;
+      }
+      .sec-nr-resume-titre { font-size:15px; font-weight:750; margin-bottom:6px; }
+      .sec-nr-resume .cf-d { padding:4px 0; font-size:13px; line-height:1.35; }
+      .sec-nr-resume .cf-d b { overflow-wrap:anywhere; }
+    </style>
+    """)
+    with st.container(key="nr_banniere"):
+        ui.hero("Nouveau rendez-vous", "Planifiez une consultation pour un patient de la clinique.", "reservation")
 
-        "Le créneau et le rendez-vous sont "
-        "enregistrés ensemble, dans une transaction.",
+    # Création rapide d'un patient sans quitter le formulaire de réservation.
+    @st.dialog("Nouveau patient", width="medium")
+    def creer_patient_rapide():
+        with st.form("nr_form_patient"):
+            nom = st.text_input("Nom complet *")
+            a, b = st.columns(2)
+            sexe = a.radio("Sexe", ["F", "M"], horizontal=True)
+            naissance = b.date_input(
+                "Date de naissance", date(1995, 1, 1),
+                min_value=date(1915, 1, 1), max_value=date.today(),
+                format="DD/MM/YYYY",
+            )
+            telephone = st.text_input("Téléphone *", placeholder="+212 6 ...")
+            ville = st.selectbox("Ville", VILLES)
+            allergies = st.multiselect("Allergies", ALLERGIES)
+            if st.form_submit_button("Enregistrer le patient", type="primary", width="stretch"):
+                if not nom.strip() or not telephone.strip():
+                    st.error("Le nom et le téléphone sont obligatoires.")
+                else:
+                    try:
+                        patient_id = c.ajouter_patient(nom, sexe, naissance, telephone, ville, allergies)
+                        # La sélection sera effectuée au prochain rerun, avant les widgets.
+                        st.session_state["nr_nouveau_patient"] = patient_id
+                        ui.message(f"Patient {patient_id} ajouté.")
+                        st.rerun()
+                    except ErreurMetier as err:
+                        st.error(str(err))
+                    except PyMongoError:
+                        st.error("Impossible d'enregistrer le patient. Vérifiez MongoDB.")
 
-        "reservation"
-    )
+    def changer_recherche_patient():
+        st.session_state["nr_patient"] = None
 
-    gauche, droite = st.columns(
-        [1, 1],
-        gap="medium"
-    )
+    gauche, droite = st.columns([1, 1], gap="medium")
+    patient_id = None
+    patient = None
+    medecin_id = None
+    medecin = None
+    motif = ""
 
     with gauche, st.container(key="carte_qui"):
-
         ui.titre("Patient et médecin")
 
-        patient_id = choisir_patient(c, "sec")
-
-        specialite = st.selectbox(
-            "Spécialité",
-            list(SPECIALITES)
+        recherche = st.text_input(
+            "Rechercher un patient", placeholder="Nom ou numéro (ex. P00001)",
+            key="nr_recherche", on_change=changer_recherche_patient,
         )
+        if recherche.strip():
+            trouves, total = c.chercher_patients(recherche, taille=30)
+            par_id = {p["_id"]: p for p in trouves}
+            if par_id:
+                patient_id = st.selectbox(
+                    f"Patient ({ui.nombre(total)} trouvé(s))", list(par_id), index=None,
+                    format_func=lambda identifiant: f"{par_id[identifiant]['nom']} · {identifiant}",
+                    placeholder="Sélectionnez le patient", key="nr_patient",
+                )
+                patient = par_id.get(patient_id)
+            else:
+                st.info("Aucun patient trouvé. Vous pouvez créer sa fiche.")
+        else:
+            st.caption("Saisissez un nom ou un identifiant pour rechercher le patient.")
 
-        noms = {
+        if patient:
+            telephone = patient.get("telephone") or "Téléphone non renseigné"
+            st.html(
+                f'<div class="sec-nr-patient"><div><b>{e(patient["nom"])}</b><br>'
+                f'{e(str(patient["_id"]))} · {e(str(telephone))}</div></div>'
+            )
 
-            m["_id"]: m["nom"]
+        if st.button("Ajouter un nouveau patient", icon=":material/person_add:", width="stretch", key="nr_ajouter"):
+            creer_patient_rapide()
 
-            for m in c.medecins(specialite)
-        }
+        specialite = st.selectbox("Spécialité", list(SPECIALITES), index=None,
+                                  placeholder="Choisissez une spécialité", key="nr_specialite")
+        if specialite:
+            medecins = {m["_id"]: m for m in c.medecins(specialite)}
+            medecin_id = st.selectbox(
+                "Médecin", list(medecins), index=None,
+                format_func=lambda identifiant: medecins[identifiant]["nom"],
+                placeholder="Choisissez un médecin" if medecins else "Aucun médecin actif",
+                key=f"nr_medecin_{specialite}", disabled=not medecins,
+            )
+            medecin = medecins.get(medecin_id)
+        else:
+            st.selectbox("Médecin", [], index=None, placeholder="Choisissez une spécialité d'abord", disabled=True, key="nr_medecin_vide")
 
-        medecin_id = st.selectbox(
-
-            "Médecin",
-
-            list(noms),
-
-            format_func=noms.get,
-
-            placeholder="Aucun médecin actif"
-        )
-
-        motif = st.text_input(
-            "Motif",
-            max_chars=200
-        )
+        motif = st.text_input("Motif de consultation", max_chars=200, key="nr_motif", placeholder="Ex. Consultation de contrôle")
 
     with droite, st.container(key="carte_quand"):
-
         ui.titre("Date et créneau")
+        d, heure = (None, None)
+        if medecin_id:
+            d = st.date_input(
+                "Choisissez une date",
+                value=date.today() + timedelta(days=1),
+                min_value=date.today(),
+                max_value=date.today() + timedelta(days=60),
+                format="DD/MM/YYYY",
+                key="date_nr",
+            )
 
-        d, heure = (
+            # Horaires de la clinique : samedi matin uniquement, dimanche fermé.
+            if d.weekday() == 6:
+                tous_creneaux = []
+            elif d.weekday() == 5:
+                tous_creneaux = MATIN
+            else:
+                tous_creneaux = MATIN + APRES_MIDI
 
-            choisir_creneau(c, medecin_id, "sec")
+            # A1 : seuls les créneaux réellement libres dans MongoDB sont activés.
+            libres = set(c.creneaux_libres(medecin_id, d)) if tous_creneaux else set()
+            libres.intersection_update(tous_creneaux)
+            contexte = (medecin_id, d)
 
-            if medecin_id
+            if st.session_state.get("nr_contexte") != contexte:
+                st.session_state["nr_contexte"] = contexte
+                st.session_state["nr_heure"] = None
 
-            else (None, None)
+            # Une réservation concurrente peut rendre l'ancienne sélection indisponible.
+            if st.session_state.get("nr_heure") not in libres:
+                st.session_state["nr_heure"] = None
+
+            if not tous_creneaux:
+                st.info("La clinique est fermée le dimanche.")
+            else:
+                st.markdown(f"**Créneaux disponibles ({len(libres)})**")
+                colonnes = st.columns(4)
+                for i, h in enumerate(tous_creneaux):
+                    disponible = h in libres
+                    selectionne = st.session_state.get("nr_heure") == h
+                    with colonnes[i % 4]:
+                        if st.button(
+                            h,
+                            key=f"nr_creneau_{medecin_id}_{d}_{h}",
+                            type="primary" if selectionne else "secondary",
+                            disabled=not disponible,
+                            width="stretch",
+                            help=("Créneau disponible" if disponible
+                                  else "Créneau occupé ou indisponible"),
+                        ) and disponible:
+                            st.session_state["nr_heure"] = h
+                            st.rerun()
+
+                st.caption("Créneaux grisés : occupés ou indisponibles.")
+                if not libres:
+                    st.warning("Aucun créneau disponible pour cette date.")
+                heure = st.session_state.get("nr_heure")
+        else:
+            st.session_state["nr_contexte"] = None
+            st.session_state["nr_heure"] = None
+            st.info("Sélectionnez un médecin pour voir ses créneaux disponibles.")
+
+        def resume_ligne(libelle, valeur):
+            return f'<div class="cf-d"><span>{e(libelle)}</span><b>{e(str(valeur))}</b></div>'
+
+        resume = [
+            ("Patient", patient["nom"] if patient else "À sélectionner"),
+            ("Médecin", medecin["nom"] if medecin else "À sélectionner"),
+            ("Date", ui.date_fr(d, True) if d else "À sélectionner"),
+            ("Heure", heure or "À sélectionner"),
+            ("Durée", "30 minutes"),
+        ]
+        st.html(
+            '<div class="sec-nr-resume"><div class="sec-nr-resume-titre">Récapitulatif</div>'
+            + ''.join(resume_ligne(k, v) for k, v in resume)
+            + '<div style="margin-top:6px">' + ui.badge("CONFIRME")
+            + ' <small>après enregistrement</small></div></div>'
         )
 
+        pret = bool(patient_id and medecin_id and d and heure)
         if st.button(
-
-            "Enregistrer le rendez-vous",
-
-            type="primary",
-
-            icon=":material/check:",
-
-            width="stretch",
-
-            disabled=not (patient_id and heure)
-
-        ):
-
-            rdv = c.prendre_rdv(
-
-                patient_id,
-
-                medecin_id,
-
-                d,
-
-                heure,
-
-                motif
-            )
-
-            ui.message(
-
-                f"Rendez-vous {rdv['_id']} enregistré : "
-
-                f"{rdv['patient']['nom']}, "
-
-                f"{ui.date_fr(d, True)} à {heure}"
-            )
-
-            st.rerun()
+            "Enregistrer le rendez-vous", type="primary", icon=":material/check:",
+            width="stretch", disabled=not pret, key="nr_enregistrer",
+        ) and pret:
+            try:
+                # A2 / E5 : réservation et création dans une seule transaction.
+                # Le service vérifie de nouveau la disponibilité du créneau.
+                rdv = c.prendre_rdv(patient_id, medecin_id, d, heure, motif, statut="CONFIRME")
+                st.session_state["nr_reinitialiser"] = True
+                ui.message(
+                    f"Rendez-vous {rdv['_id']} confirmé : {rdv['patient']['nom']}, "
+                    f"{ui.date_fr(d, True)} à {heure}."
+                )
+                st.rerun()
+            except ErreurMetier as err:
+                st.error(str(err))
+            except PyMongoError:
+                st.error("Impossible d'enregistrer le rendez-vous. Vérifiez MongoDB.")
 
 
 # ==========================================
 # PAGE PATIENTS
 # ==========================================
+
+@st.dialog("Fiche patient", width="medium")
+def details_patient(c, patient_id):
+    """Fiche administrative et historique des rendez-vous, sans données de consultation."""
+    try:
+        patient = c.patient(patient_id)
+    except PyMongoError:
+        st.error("Impossible de consulter la fiche du patient.")
+        return
+    if not patient:
+        st.error("Patient introuvable.")
+        return
+
+    st.html(ui.personne(patient["nom"], str(patient_id), 46))
+    onglet = st.segmented_control(
+        "Fiche patient", ["Informations", "Historique RDV", "Modifier"],
+        default="Informations", label_visibility="collapsed",
+        key=f"fiche_patient_onglet_{patient_id}",
+    )
+
+    if onglet == "Modifier":
+        naissance_actuelle = patient.get("date_naissance")
+        if isinstance(naissance_actuelle, datetime):
+            naissance_actuelle = naissance_actuelle.date()
+        if not isinstance(naissance_actuelle, date):
+            naissance_actuelle = None
+
+        with st.form(key=f"fiche_patient_modif_{patient_id}"):
+            gauche, droite = st.columns(2)
+            with gauche:
+                nom = st.text_input("Nom complet *", value=patient.get("nom") or "")
+                telephone = st.text_input("Téléphone *", value=patient.get("telephone") or "")
+                ville = st.text_input("Ville", value=patient.get("ville") or "")
+            with droite:
+                email = st.text_input("Email", value=patient.get("email") or "")
+                naissance = st.date_input(
+                    "Date de naissance *", value=naissance_actuelle,
+                    min_value=min(date(1900, 1, 1), naissance_actuelle or date.today()),
+                    max_value=date.today(), format="DD/MM/YYYY",
+                )
+            st.caption("L’identifiant et les données médicales ne sont pas modifiables ici.")
+            enregistrer = st.form_submit_button(
+                "Enregistrer les modifications", type="primary", width="stretch"
+            )
+        if enregistrer:
+            try:
+                c.modifier_patient(
+                    patient_id, nom=nom, telephone=telephone, ville=ville,
+                    email=email, naissance=naissance,
+                )
+                ui.message("Informations du patient mises à jour.")
+                st.rerun()
+            except ErreurMetier as err:
+                st.error(str(err))
+            except PyMongoError:
+                st.error("Impossible d’enregistrer les modifications dans MongoDB.")
+        return
+
+    if onglet != "Historique RDV":
+        def lignes(paires):
+            return "".join(
+                f'<div class="sec-fiche-ligne"><span>{e(libelle)}</span>'
+                f'<strong>{e(str(valeur))}</strong></div>'
+                for libelle, valeur in paires
+            )
+
+        infos = lignes([
+            ("Nom complet", patient["nom"]),
+            ("Identifiant", patient_id),
+            ("Sexe", {"F": "Féminin", "M": "Masculin"}.get(patient.get("sexe"), "Non renseigné")),
+            ("Âge", f"{age(patient)} ans" if patient.get("date_naissance") else "Non renseigné"),
+        ])
+        contact = lignes([
+            ("Naissance", ui.date_fr(patient["date_naissance"], True) if patient.get("date_naissance") else "Non renseignée"),
+            ("Téléphone", patient.get("telephone") or "Non renseigné"),
+            ("Ville", patient.get("ville") or "Non renseignée"),
+            ("Email", patient.get("email") or "Non renseigné"),
+        ])
+        st.html(f"""
+        <style>
+          .sec-fiche-grille {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }}
+          .sec-fiche-bloc {{ border:1px solid #e1ece7; border-radius:12px; padding:10px 12px; background:#fff; min-width:0; }}
+          .sec-fiche-titre {{ color:#087f5b; font-size:14px; font-weight:750; padding-bottom:5px; border-bottom:1px solid #e8efec; }}
+          .sec-fiche-ligne {{ display:grid; grid-template-columns:minmax(65px,.8fr) minmax(0,1.4fr); gap:6px; font-size:13px; line-height:1.35; padding:5px 0; border-bottom:1px solid #edf2f4; }}
+          .sec-fiche-ligne:last-child {{ border-bottom:none; }}
+          .sec-fiche-ligne span {{ color:#64748b; }}
+          .sec-fiche-ligne strong {{ color:#142238; text-align:right; overflow-wrap:anywhere; }}
+          .sec-fiche-allergies {{ margin-top:10px; padding:9px 12px; border:1px solid #e1ece7; border-radius:10px; color:#142238; font-size:13px; }}
+          @media(max-width:560px) {{ .sec-fiche-grille {{ grid-template-columns:1fr; }} }}
+        </style>
+        <div class="sec-fiche-grille">
+          <div class="sec-fiche-bloc"><div class="sec-fiche-titre">Identité</div>{infos}</div>
+          <div class="sec-fiche-bloc"><div class="sec-fiche-titre">Coordonnées</div>{contact}</div>
+        </div>
+        <div class="sec-fiche-allergies"><b>Allergies déclarées :</b> {ui.etiquettes(patient.get("allergies") or [], "rouge")}</div>
+        """)
+        if st.button("Nouveau rendez-vous", type="primary", icon=":material/calendar_add_on:",
+                     width="stretch", key=f"fiche_patient_rdv_{patient_id}"):
+            # La page Nouveau rendez-vous sélectionne ce patient avant ses widgets.
+            ui.aller("Nouveau rendez-vous", nr_nouveau_patient=patient_id,
+                     nr_reinitialiser=False, nr_heure=None, nr_motif="")
+        return
+
+    # Historique administratif : limiter la projection aux données utiles.
+    # Ne jamais lire les diagnostics, prescriptions ou comptes rendus médicaux.
+    cle_page = f"fiche_patient_page_{patient_id}"
+    taille = 5
+    filtre = {"patient._id": patient_id}
+    try:
+        collection = c.base.rendez_vous
+        total = collection.count_documents(filtre)
+        nb_pages = max(1, (total + taille - 1) // taille)
+        page = max(0, min(st.session_state.get(cle_page, 0), nb_pages - 1))
+        st.session_state[cle_page] = page
+        rdvs = list(collection.find(filtre, {
+            "_id": 0, "date": 1, "heure": 1, "medecin.nom": 1,
+            "medecin.specialite": 1, "statut": 1,
+        }).sort([("date", -1), ("heure", -1), ("_id", -1)]).skip(page * taille).limit(taille))
+    except PyMongoError:
+        st.error("Impossible de charger les rendez-vous du patient.")
+        return
+
+    st.caption(f"{ui.nombre(total)} rendez-vous enregistrés · du plus récent au plus ancien")
+    if not rdvs:
+        st.info("Ce patient n'a aucun rendez-vous enregistré.")
+        return
+
+    def statut_html(statut):
+        return ui.badge(statut) if statut in ui.STATUTS else e(str(statut))
+
+    ui.tableau(["Date et heure", "Médecin / spécialité", "Statut"], [
+        [
+            f'{ui.date_fr(r["date"], True)}<br><b>{e(str(r["heure"]))}</b>',
+            f'<b>{e(r["medecin"]["nom"])}</b><br>{e(r["medecin"].get("specialite", ""))}',
+            statut_html(r["statut"]),
+        ] for r in rdvs
+    ])
+    if nb_pages > 1:
+        def changer_page(delta):
+            st.session_state[cle_page] = max(0, min(page + delta, nb_pages - 1))
+        a, b, d = st.columns([1, 1, 1], vertical_alignment="center")
+        a.button("Précédent", key=f"fiche_patient_prev_{patient_id}", disabled=page == 0,
+                 on_click=changer_page, args=(-1,), width="stretch")
+        b.markdown(f"**{page + 1} / {nb_pages}**")
+        d.button("Suivant", key=f"fiche_patient_next_{patient_id}", disabled=page + 1 >= nb_pages,
+                 on_click=changer_page, args=(1,), width="stretch")
+
 
 def patients(c):
 
@@ -1655,51 +1924,42 @@ def patients(c):
         page
     )
 
+    nb_pages = max(1, (total + 7) // 8)
+    if page >= nb_pages:
+        st.session_state.page_patients = nb_pages - 1
+        st.rerun()
+
     with st.container(key="carte_patients"):
 
         if liste:
-
-            ui.tableau(
-
-                [
-                    "Patient",
-                    "Âge",
-                    "Téléphone",
-                    "Ville",
-                    "Allergies"
-                ],
-
-                [
-
-                    [
-
-                        ui.personne(
-                            p["nom"],
-                            p["_id"],
-                            38
-                        ),
-
-                        f"{age(p)} ans",
-
-                        e(p["telephone"]),
-
-                        e(p["ville"]),
-
-                        ui.etiquettes(
-                            p["allergies"],
-                            "rouge"
-                        )
-                    ]
-
-                    for p in liste
-                ]
-            )
-
+            st.html("""
+            <style>
+              .st-key-patients_entete {
+                background:#f3f7f9; border-radius:10px;
+                padding:10px 12px; color:#142238; font-weight:650;
+              }
+              .sec-patient-sep { border-bottom:1px solid #edf2f4; margin:2px 0; }
+            </style>
+            """)
+            largeurs = [2.1, 0.8, 1.7, 1.1, 1.1]
+            with st.container(key="patients_entete"):
+                for col, titre in zip(st.columns(largeurs),
+                                      ["Patient", "Âge", "Téléphone", "Ville", "Action"]):
+                    col.markdown(f"**{titre}**")
+            for patient in liste:
+                a, b, d, f, g = st.columns(largeurs, vertical_alignment="center")
+                identifiant = patient["_id"]
+                a.html(ui.personne(patient["nom"], str(identifiant), 38))
+                b.html(f"{age(patient)} ans" if patient.get("date_naissance") else "—")
+                d.html(e(str(patient.get("telephone") or "—")))
+                f.html(e(str(patient.get("ville") or "—")))
+                if g.button("Détails", icon=":material/visibility:",
+                            key=f"patient_details_{identifiant}", width="stretch"):
+                    st.session_state[f"fiche_patient_page_{identifiant}"] = 0
+                    details_patient(c, identifiant)
+                st.html('<div class="sec-patient-sep"></div>')
         else:
-
-            st.info(
-                "Aucun patient trouvé."
-            )
+            st.info("Aucun patient trouvé.")
 
         x, y, z = st.columns(
 

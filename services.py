@@ -288,6 +288,53 @@ class Clinique:
                                        "allergies": allergies})
         return id_
 
+    def modifier_patient(self, patient_id, *, nom, telephone, ville, email, naissance):
+        """Modifie la fiche administrative et synchronise le nom dans les RDV."""
+        nom, telephone = nom.strip(), telephone.strip()
+        ville, email = ville.strip(), email.strip()
+
+        if not nom or not telephone:
+            raise ErreurMetier("Le nom et le téléphone sont obligatoires.")
+        if not re.fullmatch(r"\+?[0-9 ().-]+", telephone):
+            raise ErreurMetier("Le numéro de téléphone n'est pas valide.")
+        nb_chiffres = sum(ch.isdigit() for ch in telephone)
+        if not 7 <= nb_chiffres <= 15:
+            raise ErreurMetier("Le téléphone doit contenir entre 7 et 15 chiffres.")
+        if email and not re.fullmatch(r"[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+", email):
+            raise ErreurMetier("L'adresse email n'est pas valide.")
+        if isinstance(naissance, datetime):
+            naissance = naissance.date()
+        if not isinstance(naissance, date) or naissance > date.today():
+            raise ErreurMetier("Veuillez saisir une date de naissance valide.")
+
+        modifications = {
+            "nom": nom,
+            "telephone": telephone,
+            "ville": ville,
+            "email": email,
+            "date_naissance": jour(naissance),
+        }
+
+        def operations(session):
+            patient = self.base.patients.find_one({"_id": patient_id}, session=session)
+            if not patient:
+                raise ErreurMetier("Patient introuvable.")
+
+            self.base.patients.update_one(
+                {"_id": patient_id}, {"$set": modifications}, session=session
+            )
+
+            # Le modèle contient une référence étendue {_id, nom} dans chaque RDV.
+            # Synchroniser les noms existants sans changer les statuts ou les créneaux.
+            if patient.get("nom") != nom:
+                self.base.rendez_vous.update_many(
+                    {"patient._id": patient_id, "patient.nom": {"$ne": nom}},
+                    {"$set": {"patient.nom": nom}}, session=session
+                )
+
+        with self.client.start_session() as session:
+            session.with_transaction(operations)
+
     # ------------------------------------------------------------------
     # Statistiques (agregations)
     # ------------------------------------------------------------------
