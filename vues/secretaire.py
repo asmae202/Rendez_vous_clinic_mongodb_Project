@@ -1071,7 +1071,7 @@ def _planning_kpi(titre, valeur, icone):
         <div class="sec-plan-icon">{ui.icone(icone, 25)}</div></div>""")
 
 
-@st.dialog("Détails du rendez-vous", width="large")
+@st.dialog("Détails du rendez-vous", width="medium")
 def details_rdv(c, rdv_id):
     """Affiche le rendez-vous sélectionné et les actions autorisées."""
     try:
@@ -1084,26 +1084,54 @@ def details_rdv(c, rdv_id):
         st.error("Rendez-vous introuvable.")
         return
 
-    st.html(ui.badge(r["statut"]))
-    st.divider()
-    a, b = st.columns(2)
-    with a:
-        ui.titre("Informations du patient")
-        ui.details([
-            ("Patient", r["patient"]["nom"]),
-            ("Identifiant", r["patient"]["_id"]),
-            ("Motif", r.get("motif") or "Non précisé"),
-        ])
-    with b:
-        ui.titre("Informations du rendez-vous")
-        ui.details([
-            ("Médecin", r["medecin"]["nom"]),
-            ("Spécialité", r["medecin"]["specialite"]),
-            ("Date", ui.date_fr(r["date"])),
-            ("Heure", r["heure"]),
-        ])
+    def lignes(paires):
+        return "".join(
+            f'<div class="sec-rdv-mini-ligne"><span>{e(libelle)}</span>'
+            f'<strong>{e(str(valeur))}</strong></div>'
+            for libelle, valeur in paires
+        )
 
-    st.divider()
+    infos_patient = lignes([
+        ("Patient", r["patient"]["nom"]),
+        ("Identifiant", r["patient"]["_id"]),
+        ("Motif", r.get("motif") or "Non précisé"),
+    ])
+    infos_rdv = lignes([
+        ("Médecin", r["medecin"]["nom"]),
+        ("Spécialité", r["medecin"]["specialite"]),
+        ("Date", ui.date_fr(r["date"], True)),
+        ("Heure", r["heure"]),
+    ] + ([("Motif du rejet", r.get("motif_rejet") or "Non renseigné")]
+         if r["statut"] == "REJETE" else []))
+
+    st.html(f"""
+    <style>
+      .sec-rdv-mini {{ font-size:13px; color:#142238; }}
+      .sec-rdv-mini-entete {{ display:flex; align-items:center; justify-content:space-between;
+         gap:8px; margin-bottom:9px; color:#64748b; }}
+      .sec-rdv-mini-grille {{ display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }}
+      .sec-rdv-mini-bloc {{ min-width:0; border:1px solid #e1ece7; background:#fff;
+         border-radius:10px; padding:9px 11px; }}
+      .sec-rdv-mini-titre {{ font-weight:750; font-size:14px; color:#087f5b;
+         padding-bottom:6px; border-bottom:1px solid #e8efec; }}
+      .sec-rdv-mini-ligne {{ display:grid; grid-template-columns:minmax(65px,.8fr) minmax(0,1.3fr);
+         gap:5px; padding:5px 0; line-height:1.35; border-bottom:1px solid #edf2f4; }}
+      .sec-rdv-mini-ligne:last-child {{ border-bottom:none; }}
+      .sec-rdv-mini-ligne span {{ color:#64748b; }}
+      .sec-rdv-mini-ligne strong {{ color:#142238; font-weight:650; text-align:right; overflow-wrap:anywhere; }}
+      @media(max-width:520px) {{ .sec-rdv-mini-grille {{ grid-template-columns:1fr; }} }}
+    </style>
+    <div class="sec-rdv-mini">
+      <div class="sec-rdv-mini-entete">
+        <span>Rendez-vous {e(str(rdv_id))}</span>{ui.badge(r["statut"])}
+      </div>
+      <div class="sec-rdv-mini-grille">
+        <div class="sec-rdv-mini-bloc"><div class="sec-rdv-mini-titre">Patient</div>{infos_patient}</div>
+        <div class="sec-rdv-mini-bloc"><div class="sec-rdv-mini-titre">Rendez-vous</div>{infos_rdv}</div>
+      </div>
+    </div>
+    """)
+
     statut = r["statut"]
     debut = datetime.combine(
         r["date"].date(), datetime.strptime(r["heure"], "%H:%M").time()
@@ -1112,12 +1140,12 @@ def details_rdv(c, rdv_id):
     maintenant = datetime.now()
 
     if statut == "CONFIRME":
-        ui.titre("Actions disponibles")
-        confirmer_annulation = st.checkbox(
-            "Je confirme l'annulation du rendez-vous",
-            key=f"annulation_confirmer_{rdv_id}",
-            disabled=debut <= maintenant,
-        )
+        confirmer_annulation = False
+        if debut > maintenant:
+            confirmer_annulation = st.checkbox(
+                "Je confirme l'annulation du rendez-vous",
+                key=f"annulation_confirmer_{rdv_id}",
+            )
         a, b = st.columns(2)
         try:
             if a.button(
@@ -1125,7 +1153,7 @@ def details_rdv(c, rdv_id):
                 width="stretch", disabled=maintenant < fin,
                 key=f"plan_absent_{rdv_id}",
             ) and datetime.now() >= fin:
-                c.marquer_absent(r["_id"])
+                c.marquer_absent_secretaire(r["_id"])
                 ui.message("Patient marqué comme absent.")
                 st.rerun()
 
