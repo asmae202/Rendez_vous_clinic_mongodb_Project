@@ -6,11 +6,19 @@ import streamlit as st
 import ui
 from services import ErreurMetier
 from vues.admin_patients import CSS, _cellule, _numeros
+from vues.parametres import roles_personnalises
 
 PAR_PAGE = 5
 LARGEURS = [.4, 2.1, 2.5, 1.4, 1.35, 1, 1.35]
-ROLES = {"Admin": ("Administrateur", "violet"), "Secrétaire": ("Secrétaire", "jaune"),
-         "Médecin": ("Médecin", "vert"), "Patient": ("Patient", "bleu")}
+ROLES_BASE = {"Admin": ("Administrateur", "violet"), "Secrétaire": ("Secrétaire", "jaune"),
+              "Médecin": ("Médecin", "vert"), "Patient": ("Patient", "bleu")}
+
+
+def _roles(c):
+    resultat = dict(ROLES_BASE)
+    for nom, data in roles_personnalises(c.base).items():
+        resultat[nom] = (data.get("nom", nom), "bleu")
+    return resultat
 
 
 def _enregistrer(action, message):
@@ -25,7 +33,8 @@ def _enregistrer(action, message):
 
 @st.dialog("Ajouter un utilisateur")
 def _ajouter(c):
-    role = st.selectbox("Rôle", list(ROLES), format_func=lambda r: ROLES[r][0])
+    roles = _roles(c)
+    role = st.selectbox("Rôle", list(roles), format_func=lambda r: roles[r][0])
     nom = ""
     if role in ("Médecin", "Patient"):
         if role == "Médecin":
@@ -46,17 +55,25 @@ def _ajouter(c):
 
 @st.dialog("Modifier l'utilisateur")
 def _modifier(c, u, moi):
-    nom = st.text_input("Nom", u["nom"]) if u["role"] in ("Admin", "Secrétaire") else ""
+    roles = _roles(c)
+    choix_roles = list(roles)
+    role_actuel = u.get("role", "Patient")
+    if role_actuel not in choix_roles:
+        choix_roles.append(role_actuel)
+        roles[role_actuel] = (role_actuel, "bleu")
+    role = st.selectbox("Rôle", choix_roles, index=choix_roles.index(role_actuel),
+                        format_func=lambda r: roles[r][0])
+    nom = st.text_input("Nom", u["nom"]) if role not in ("Médecin", "Patient") else ""
     email = st.text_input("Email", u["email"])
     mdp = st.text_input("Nouveau mot de passe (laisser vide pour le garder)", type="password")
     actif = st.toggle("Compte actif", u["actif"], disabled=u["_id"] == moi)
     if st.button("Enregistrer", type="primary", width="stretch"):
-        _enregistrer(lambda: c.modifier_utilisateur(u["_id"], email, actif, mdp, nom), "Compte modifié.")
+        _enregistrer(lambda: c.modifier_utilisateur(u["_id"], email, actif, mdp, nom, role), "Compte modifié.")
 
 
 @st.dialog("Détails du compte")
-def _voir(u):
-    ui.details([("Identifiant", u["_id"]), ("Nom", u["nom"]), ("Rôle", ROLES[u["role"]][0]), ("Email", u["email"] or "—"),
+def _voir(u, roles):
+    ui.details([("Identifiant", u["_id"]), ("Nom", u["nom"]), ("Rôle", roles.get(u["role"], (u["role"], "bleu"))[0]), ("Email", u["email"] or "—"),
                 ("Date d'ajout", ui.date_fr(u["date_ajout"], True) if u.get("date_ajout") else "—"),
                 ("Statut", "Actif" if u["actif"] else "Inactif")])
 
@@ -77,6 +94,7 @@ def page(c, entete, kpi, section):
     moi = st.session_state.compte_id
     entete("Gestion des utilisateurs", "Administration des comptes et des accès")
     tous = c.comptes_detailles()
+    ROLES = _roles(c)
     k = st.columns(5)
     cartes = [("ut", "patients", "#08804f", "#e2f6ed", None, "Utilisateurs"),
               ("um", "medecins", "#6d3fd1", "#ece6ff", "Médecin", "Médecins"),
@@ -120,13 +138,13 @@ def page(c, entete, kpi, section):
                 col[0].html(_cellule(str(i)))
                 col[1].html(ui.personne(u["nom"], "", 34))
                 col[2].html(_cellule(u["email"], "mail"))
-                libelle, couleur = ROLES[u["role"]]
+                libelle, couleur = ROLES.get(u["role"], (u["role"], "bleu"))
                 col[3].html(f'<span class="cf-b {couleur}">{e(libelle)}</span>')
                 col[4].html(_cellule(ui.date_fr(u["date_ajout"], True) if u.get("date_ajout") else "", "date"))
                 col[5].html(f'<span class="cf-b {"vert" if u["actif"] else "gris"}">● {"Actif" if u["actif"] else "Inactif"}</span>')
                 with col[6].container(key=f"actions_{u['_id']}", horizontal=True, gap="small"):
                     if st.button("", key=f"act_see_{u['_id']}", icon=":material/visibility:", help="Voir"):
-                        _voir(u)
+                        _voir(u, ROLES)
                     if st.button("", key=f"act_edit_{u['_id']}", icon=":material/edit_square:", help="Modifier"):
                         _modifier(c, u, moi)
                     if st.button("", key=f"act_del_{u['_id']}", icon=":material/delete:", help="Supprimer"):

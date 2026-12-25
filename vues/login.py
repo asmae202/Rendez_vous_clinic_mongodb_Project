@@ -33,7 +33,7 @@ def _chiffres(telephone):
 def _entrer(identifiant, role):
     st.session_state.compte_id = identifiant
     st.session_state.role = role
-    st.session_state.page = PREMIERE_PAGE[role]
+    st.session_state.page = PREMIERE_PAGE.get(role, "Dashboard")
     st.rerun()
 
 

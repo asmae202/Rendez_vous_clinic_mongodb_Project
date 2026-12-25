@@ -8,6 +8,8 @@ import streamlit as st
 
 import ui
 from donnees_reference import SPECIALITES
+from vues.parametres import HERO_CSS
+from vues.pdf_simple import excel, pdf
 from vues import admin_consultations, admin_medecins, admin_patients, admin_rdv, admin_utilisateurs, login
 
 VERTS = ["#07694a", "#17a06c", "#4fc79a", "#93dfc3", "#c3d3d6"]
@@ -48,6 +50,8 @@ CSS = """<style>
 .stMainBlockContainer{max-width:1536px;padding:0 3.2rem 4rem}
 .st-key-nav{flex-wrap:wrap;border-radius:0;box-shadow:0 0 0 100vmax #fff;clip-path:inset(0 -100vmax);padding:.75rem 0}
 .st-key-nav button{padding:.4rem .7rem;min-height:40px}
+.st-key-nav .st-key-p_ms button[kind="primary"]{background:#08804f;color:#fff;border-radius:24px}
+.st-key-engrenage button,.st-key-cloche button{border:none;background:transparent;box-shadow:none}
 .st-key-nav [data-testid="stPopover"] button{border:none;background:transparent;box-shadow:none}
 .stMainBlockContainer [data-testid="stVerticalBlock"]{gap:.75rem}
 [class*="st-key-carte"]{padding:.8rem 1.1rem}
@@ -121,7 +125,17 @@ def barre(c, pages):
         with st.container(horizontal=True, width="content", gap=None):
             for nom, ic in zip(pages, ICONES_NAV):
                 actif = st.session_state.page == nom
-                if st.button(nom, key=f"menu_{nom}", icon=f":material/{ic}:", type="primary" if actif else "secondary"):
+                if nom == "Médecins":
+                    groupe = st.session_state.page in ("Médecins", "Spécialités")
+                    with st.container(key="p_ms", width="content"), st.popover(
+                            "Médecins et spécialités", icon=":material/stethoscope:",
+                            type="primary" if groupe else "secondary"):
+                        for cible, ico, aide in (("Médecins", "person", "Gérer les médecins de la clinique"),
+                                                 ("Spécialités", "stethoscope", "Gérer les spécialités médicales")):
+                            if st.button(f"**{cible}**  \n{aide}", key=f"ms_{cible}", icon=f":material/{ico}:", width="stretch",
+                                         type="secondary" if st.session_state.page == cible else "tertiary"):
+                                ui.aller(cible)
+                elif st.button(nom, key=f"menu_{nom}", icon=f":material/{ic}:", type="primary" if actif else "secondary"):
                     ui.aller(nom)
         with st.container(horizontal=True, width="content", gap="small"):
             with st.container(key="p_q", width="content"), st.popover("", icon=":material/search:"):
@@ -132,19 +146,13 @@ def barre(c, pages):
                     trouves += [f"{p['nom']} · {p['_id']}" for p in c.chercher_patients(q, taille=6)[0]]
                     for t in trouves[:10] or ["Aucun résultat."]:
                         st.write(t)
-            n, attente = c.non_lues(moi), c.nb_en_attente()
-            with st.container(key="p_n", width="content"), st.popover(f":red-badge[{min(n, 99)}]" if n else "", icon=":material/notifications:"):
-                st.markdown("**Notifications**")
-                if attente:
-                    st.warning(f"{ui.nombre(attente)} rendez-vous à confirmer")
-                liste = c.activites(6)
-                for a in liste:
-                    _activite(a)
-                if not liste:
-                    st.caption("Aucune activité pour le moment.")
-                if n and st.button("Marquer comme lu", width="stretch"):
-                    c.marquer_lu(moi)
-                    st.rerun()
+            n = c.non_lues(moi)
+            with st.container(key="p_n", width="content"):
+                if st.button(f":red-badge[{min(n, 99)}]" if n else "", key="cloche", icon=":material/notifications:"):
+                    ui.aller("Notifications")
+            with st.container(key="p_reg", width="content"):
+                if st.button("", key="engrenage", icon=":material/settings:", help="Paramètres"):
+                    ui.aller("Paramètres")
             with st.container(key="p_a", width="content"), st.popover("Admin"):
                 if st.button("Base de données", icon=":material/database:", width="stretch"):
                     ui.aller("Base de données")
@@ -327,8 +335,143 @@ def medecins(c):
     admin_medecins.page(c, _entete, _kpi, _section)
 
 
+CSS_RAPPORTS = """<style>
+[class*="st-key-carte_r_"]{text-align:center;min-height:212px}
+.cf-ri{width:72px;height:72px;border-radius:18px;margin:0 auto .35rem;display:flex;align-items:center;justify-content:center}
+.cf-ri svg{width:46px;height:46px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.cf-rt{font-weight:800;font-size:1.15rem;color:#101a33}.cf-rd{color:#56617a}
+.cf-rh{display:flex;align-items:center;gap:.7rem;font-weight:800;font-size:1.15rem;color:#101a33}
+.cf-rh.petit{font-weight:500;font-size:1rem}
+.cf-hero{min-height:140px;border-radius:0;padding:.6rem 0}
+.cf-hero>div{border-left:6px solid #0b8a5c;padding-left:1.3rem;margin-left:.8rem}
+.cf-hero .t{font-size:2.6rem}.cf-hero .s{margin-top:.1rem}
+.cf-hero img{width:34%;-webkit-mask-image:radial-gradient(closest-side,#000 70%,transparent);mask-image:radial-gradient(closest-side,#000 70%,transparent)}
+.st-key-carte_periode [data-testid="stRadio"]>div{flex-direction:row;align-items:center;gap:.8rem;flex-wrap:nowrap}
+.st-key-carte_periode [data-testid="stRadio"] label{margin:0;white-space:nowrap}
+[class*="st-key-carte_r_"] button{background:#d3f8e2;border:none;color:#07694a;font-weight:700}
+.st-key-rap_entete{background:#e9f0fa;border-radius:10px;padding:.5rem .8rem}
+[class*="st-key-rap_ligne_"]{border-bottom:1px solid #e3e9f2;padding:0 .8rem .4rem}
+[class*="st-key-voir_"] button,[class*="st-key-tel_"] button{background:#d3f8e2;border:none;color:#07694a}
+[class*="st-key-carte_r_"] [data-testid="stDownloadButton"]{width:80%;margin:0 auto}
+[class*="st-key-carte_r_"] button{border-radius:10px}
+.st-key-carte_periode [data-testid="stColumn"]:nth-child(6){border-left:1px solid #dbe3ec;padding-left:1rem}
+.st-key-rap_tout button{border-radius:10px}
+.st-key-rap_tout button{background:#07794a;border:none;color:#fff;min-height:48px;font-weight:700}
+</style>"""
+VERT, VIOLET, ORANGE = ("#d9fbe5", "#08702f"), ("#e8dcff", "#5319c9"), ("#ffedd5", "#c45a06")
+# cle, titre, description, couleurs, dessin de l'icone
+CARTES = [
+    ("rdv", "Rapport des rendez-vous", "Statistiques et liste des rendez-vous", VERT,
+     '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/>'),
+    ("consultations", "Rapport des consultations", "Détails des consultations médicales", VIOLET,
+     '<path d="M5 3v6a5 5 0 0 0 10 0V3M10 14v2a5 5 0 0 0 10 0v-2"/><circle cx="20" cy="12" r="2"/>'),
+    ("patients", "Rapport des patients", "Statistiques des patients inscrits", ("#dff1fd", "#0a86c9"),
+     '<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 4a4 4 0 0 1 0 8M18 15a6 6 0 0 1 4 6"/>'),
+    ("activite", "Rapport d’activité", "Vue globale de l’activité de la clinique", ORANGE,
+     '<path d="M5 20v-5M10 20v-9M15 20V8M20 20V4"/>'),
+]
+
+
+def _icone(dessin, couleur, taille):
+    return ui.image_svg(f'<g fill="none" stroke="{couleur}" stroke-width="2" stroke-linecap="round" '
+                        f'stroke-linejoin="round">{dessin}</g>', "0 0 24 24", taille, taille)
+
+
+HORLOGE = '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'
+DOCUMENT = '<path d="M5 3h9l5 5v13H5zM14 3v5h5M9 13h6M9 17h6"/>'
+
+
+def _titre_rapport(genre):
+    return next((x[1] for x in CARTES if x[0] == genre), "Rapport global")
+
+
+def _fichier(genre, format_, lignes):
+    titre = f"CliniqueFlow - {_titre_rapport(genre)}"
+    return (excel if format_ == "Excel" else pdf)(titre, lignes)
+
+
+def _telecharger(genre, format_, du, au, lignes, texte, icone, cle, **options):
+    ext, mime = (("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+                 if format_ == "Excel" else ("pdf", "application/pdf"))
+    st.download_button(texte, _fichier(genre, format_, lignes), f"rapport_{genre}_{du:%Y%m%d}_{au:%Y%m%d}.{ext}",
+                       mime, key=cle, icon=icone, **options)
+
+
+@st.cache_data(ttl=60, show_spinner="Préparation du rapport...")
+def _lignes(_c, genre, du, au):
+    return _c.lignes_rapport(genre, du, au)
+
+
+@st.dialog("Aperçu du rapport", width="large")
+def _apercu(r):
+    st.subheader(_titre_rapport(r["genre"]))
+    st.text("\n".join(r["lignes"]))
+
+
 def rapports(c):
-    ui.hero("Rapports", "Les agrégations MongoDB de la clinique.", "specialites")
+    st.html(CSS_RAPPORTS)
+    ui.hero("Rapports", "Génération et consultation des rapports", "clinique")
+    st.html(HERO_CSS)
+    st.session_state.setdefault("rap_du", date.today().replace(day=1))
+    st.session_state.setdefault("rap_au", date.today())
+    st.session_state.setdefault("rap_format", "PDF")
+    du, au, format_ = st.session_state.rap_du, st.session_state.rap_au, st.session_state.rap_format
+    valide = du <= au
+
+    def generer(genre, texte, icone, cle):
+        if not valide:
+            st.button(texte, key=cle, icon=icone, disabled=True, width="stretch")
+            return
+        lignes = _lignes(c, genre, du, au)
+        _telecharger(genre, format_, du, au, lignes, texte, icone, cle, width="stretch",
+                     on_click=c.enregistrer_rapport, args=(genre, du, au, format_, lignes))
+
+    for col, (genre, titre, texte, (fond, trait), dessin) in zip(st.columns(4, gap="medium"), CARTES):
+        with col, st.container(key=f"carte_r_{genre}"):
+            st.html(f'<div class="cf-ri" style="background:{fond}">{_icone(dessin, trait, 44)}</div>'
+                    f'<div class="cf-rt">{titre}</div><div class="cf-rd">{texte}</div>')
+            generer(genre, "Générer", ":material/download:", f"rap_{genre}")
+
+    with st.container(key="carte_periode"):
+        t, l1, d1, l2, d2, f, b = st.columns([2, .35, 1.4, .35, 1.4, 2.1, 2.2], vertical_alignment="center")
+        t.html(f'<div class="cf-rh">{_icone(HORLOGE, "#08804f", 32)}<span>Période du rapport</span></div>')
+        l1.markdown("**Du**")
+        d1.date_input("Du", key="rap_du", format="DD/MM/YYYY", label_visibility="collapsed")
+        l2.markdown("**Au**")
+        d2.date_input("Au", key="rap_au", format="DD/MM/YYYY", label_visibility="collapsed")
+        f.radio("Format :", ["PDF", "Excel"], key="rap_format", horizontal=True)
+        with b:
+            generer("global", "Générer le rapport", ":material/bar_chart:", "rap_tout")
+    if not valide:
+        st.error("La date « Du » doit précéder la date « Au ».")
+
+    with st.container(key="carte_generes"):
+        st.html(f'<div class="cf-rh">{_icone(DOCUMENT, "#08804f", 32)}<span>Rapports générés</span></div>')
+        largeurs = [.4, 2.6, 2.2, 1.7, .8, .5, .5]
+        with st.container(key="rap_entete"):
+            for col, x in zip(st.columns(largeurs), ["#", "Nom du rapport", "Période", "Date de génération", "Format", "Actions", ""]):
+                col.markdown(f"**{x}**" if x else "")
+        liste = c.rapports_generes()
+        if not liste:
+            st.info("Aucun rapport généré. Cliquez sur « Générer ».")
+        for n, r in enumerate(liste, 1):
+            with st.container(key=f"rap_ligne_{n}"):
+                k = st.columns(largeurs, vertical_alignment="center")
+                k[0].write(str(n))
+                dessin = next((x[4] for x in CARTES if x[0] == r["genre"]), DOCUMENT)
+                k[1].html(f'<div class="cf-rh petit">{_icone(dessin, "#08804f", 22)}<span>{_titre_rapport(r["genre"])}</span></div>')
+                k[2].write(f"{r['du']:%d/%m/%Y} – {r['au']:%d/%m/%Y}")
+                k[3].write(f"{r['date']:%d/%m/%Y %H:%M}")
+                k[4].markdown(f":{'green' if r['format'] == 'Excel' else 'red'}-badge[:material/description: {r['format']}]")
+                if k[5].button("", key=f"voir_{r['_id']}", icon=":material/visibility:", help="Voir"):
+                    _apercu(r)
+                with k[6]:
+                    _telecharger(r["genre"], r["format"], r["du"], r["au"], r["lignes"], "",
+                                 ":material/download:", f"tel_{r['_id']}", help="Télécharger")
+
+
+
+def _statistiques(c):
     with st.container(key="carte_a5"):
         ui.titre("Consultations par spécialité et par mois")
         n = st.segmented_control("Période", [3, 6, 12], default=6, format_func=lambda x: f"{x} mois") or 6
@@ -356,6 +499,8 @@ def rapports(c):
 
 def base_de_donnees(c):
     ui.hero("Base de données", "État du replica set et des collections MongoDB.", "dashboard")
+    with st.expander("Statistiques détaillées"):
+        _statistiques(c)
     with st.container(key="carte_rs"):
         ui.titre("Replica set rsClinique")
         ui.tableau(["Serveur", "État"], [[e(m["serveur"]), f'<span class="cf-b {"vert" if m["etat"] == "PRIMARY" else "bleu" if m["etat"] == "SECONDARY" else "rouge"}">'

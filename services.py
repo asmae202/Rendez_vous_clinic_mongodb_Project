@@ -199,6 +199,8 @@ class Clinique:
         """Cree le medecin et ses agendas des 60 prochains jours dans une transaction."""
         if not nom.strip():
             raise ErreurMetier("Le nom est obligatoire.")
+        if self.base.specialites.find_one({"_id": specialite, "actif": False}):
+            raise ErreurMetier("Cette spécialité est désactivée.")
         id_ = f"M{self._numero('medecins'):02d}"
         nom = nom.strip() if nom.strip().lower().startswith("dr") else f"Dr. {nom.strip()}"
         jours = [date.today() + timedelta(days=i) for i in range(61)]
@@ -320,6 +322,51 @@ class Clinique:
             u["nom"] = fiche["nom"] if fiche else u.get("nom") or u["_id"].capitalize()
             u["actif"] = u.get("actif", True) and (fiche.get("actif", True) if fiche else True)
         return roles
+
+    def enregistrer_rapport(self, genre, du: date, au: date, format_, lignes):
+        self.base.rapports.insert_one({"genre": genre, "du": jour(du), "au": jour(au), "format": format_,
+                                       "lignes": lignes, "date": datetime.now()})
+
+    def rapports_generes(self, limite=5):
+        return list(self.base.rapports.find().sort("date", -1).limit(limite))
+
+    def lignes_rapport(self, genre, du: date, au: date):
+        """Texte d'un rapport PDF sur la periode [du, au] ; genre "global" = tout."""
+        periode = {"$gte": jour(du), "$lt": jour(au) + timedelta(days=1)}
+        lignes = [f"Période : du {du:%d/%m/%Y} au {au:%d/%m/%Y}"]
+
+        def compter(collection, champ, titre):
+            lignes.extend(["", titre])
+            res = list(self.base[collection].aggregate([
+                {"$match": {"date": periode}}, {"$group": {"_id": f"${champ}", "n": {"$sum": 1}}}, {"$sort": {"n": -1}}]))
+            lignes.extend([f"  {x['_id'] or 'Non renseigné'} : {x['n']}" for x in res] or ["  Aucune donnée."])
+
+        def lister(collection, texte):
+            total = self.base[collection].count_documents({"date": periode})
+            lignes.extend(["", f"Liste ({min(total, 300)} sur {total})"])
+            lignes.extend(texte(x) for x in self.base[collection].find({"date": periode}).sort("date", 1).limit(300))
+
+        if genre in ("rdv", "global"):
+            compter("rendez_vous", "statut", "Rendez-vous par statut")
+        if genre == "rdv":
+            lister("rendez_vous", lambda r: f"{r['date']:%d/%m/%Y} {r.get('heure', '')} - {r['patient']['nom']} - "
+                                            f"{r['medecin']['nom']} - {r['statut']}")
+        if genre in ("consultations", "global"):
+            compter("consultations", "specialite", "Consultations par spécialité")
+        if genre == "consultations":
+            lister("consultations", lambda x: f"{x['date']:%d/%m/%Y} - {x['patient_id']} - {x.get('medecin', {}).get('nom', '')}"
+                                              f" - {x.get('diagnostic', '')}")
+        if genre in ("patients", "global"):
+            nouveaux = {"date_ajout": periode}
+            lignes.extend(["", "Patients", f"  Total inscrits : {self.base.patients.count_documents({})}",
+                           f"  Ajoutés sur la période : {self.base.patients.count_documents(nouveaux)}"])
+            if genre == "patients":
+                lignes.extend(f"  {p['_id']} - {p['nom']} - {p.get('ville', '')}"
+                              for p in self.base.patients.find(nouveaux).limit(300))
+        if genre in ("activite", "global"):
+            compter("rendez_vous", "medecin.specialite", "Rendez-vous par spécialité")
+            compter("rendez_vous", "medecin.nom", "Rendez-vous par médecin")
+        return lignes
 
     def rdv_par_jour(self, debut: date):
         return list(self.base.rendez_vous.aggregate([
@@ -623,8 +670,13 @@ class Clinique:
                                       "actif": True, "date_ajout": datetime.now(), **self._mot_de_passe(mdp)})
         self.journaliser(f"Compte créé : {identifiant} ({role})", "person_add")
 
-    def modifier_utilisateur(self, identifiant, email, actif, mdp="", nom=""):
+    def modifier_utilisateur(self, identifiant, email, actif, mdp="", nom="", role=None):
         champs = {"email": email.strip(), "actif": actif}
+        if role:
+            actuel = self.base.comptes.find_one({"_id": identifiant}, {"role": 1}) or {}
+            if actuel.get("role") == "Admin" and role != "Admin":
+                self._garder_un_admin(identifiant)
+            champs["role"] = role
         if nom.strip():
             champs["nom"] = nom.strip()
         if mdp:
