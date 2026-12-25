@@ -11,6 +11,26 @@ import ui
 from donnees_reference import ALLERGIES, SPECIALITES, VILLES
 from schema import APRES_MIDI, MATIN
 from vues.commun import age, choisir_creneau, choisir_patient
+from services import ErreurMetier
+from pymongo.errors import PyMongoError
+
+
+# Composant Streamlit v2 : conserve le calendrier HTML et transmet les clics.
+calendrier_interactif = st.components.v2.component(
+    "clinique_calendrier",
+    html='<div class="calendrier-contenu"></div>',
+    isolate_styles=False,
+    js="""
+    export default function(component) {
+        const { parentElement, data, setTriggerValue } = component;
+        const calendrier = parentElement.querySelector('.calendrier-contenu');
+        calendrier.innerHTML = data;
+        calendrier.querySelectorAll('[data-rdv]').forEach(bouton => {
+            bouton.onclick = () => setTriggerValue('rdv_id', bouton.dataset.rdv);
+        });
+    }
+    """
+)
 
 
 # ==========================================
@@ -845,9 +865,9 @@ def dashboard(c):
 # GRILLE DU PLANNING
 # ==========================================
 
-def _grille(rdvs, lundi):
+def _grille(rdvs, lundi, jour_selectionne):
 
-    """Planning de la semaine, du lundi au samedi."""
+    """Planning interactif de la semaine, du lundi au samedi."""
 
     par_case = {}
 
@@ -868,7 +888,7 @@ def _grille(rdvs, lundi):
 
         d = lundi + timedelta(days=j)
 
-        classe = "j on" if d == date.today() else "j"
+        classe = "j on" if d == jour_selectionne else "j"
 
         h += (
             f'<div class="{classe}">'
@@ -897,10 +917,13 @@ def _grille(rdvs, lundi):
 
                 nom = e(r["patient"]["nom"])
 
+                rdv_id = e(str(r["_id"]), quote=True)
+
                 h += (
-                    f'<div class="cf-ev {statut[1]}" '
+                    f'<button type="button" class="cf-ev {statut[1]}" '
+                    f'data-rdv="{rdv_id}" '
                     f'title="{nom} : {statut[0]}">'
-                    f'{nom}</div>'
+                    f'{nom}</button>'
                 )
 
             h += "</div>"
@@ -1018,6 +1041,26 @@ def _planning_style():
         border-color: #edf2f4;
     }
 
+    /* Boutons du calendrier : mêmes couleurs et mise en page. */
+    .st-key-carte_planning button.cf-ev {
+        display: block;
+        width: 100%;
+        border: none;
+        border-left: 4px solid currentColor;
+        text-align: left;
+        font-family: inherit;
+        font-weight: 650;
+        font-size: 12px;
+        cursor: pointer;
+        border-radius: 7px;
+        transition: filter .2s;
+    }
+
+    .st-key-carte_planning button.cf-ev:focus-visible {
+        outline: 2px solid #087f5b;
+        outline-offset: 2px;
+    }
+
     </style>
     """)
 def _planning_kpi(titre, valeur, icone):
@@ -1025,6 +1068,85 @@ def _planning_kpi(titre, valeur, icone):
         <div class="sec-plan-kpi-label">{e(titre)}</div>
         <div class="sec-plan-kpi-value">{valeur}</div></div>
         <div class="sec-plan-icon">{ui.icone(icone, 25)}</div></div>""")
+
+
+@st.dialog("Détails du rendez-vous", width="large")
+def details_rdv(c, rdv_id):
+    """Affiche le rendez-vous sélectionné et les actions autorisées."""
+    try:
+        r = c.base.rendez_vous.find_one({"_id": rdv_id})
+    except PyMongoError:
+        st.error("Impossible de consulter le rendez-vous.")
+        return
+
+    if not r:
+        st.error("Rendez-vous introuvable.")
+        return
+
+    st.html(ui.badge(r["statut"]))
+    st.divider()
+    a, b = st.columns(2)
+    with a:
+        ui.titre("Informations du patient")
+        ui.details([
+            ("Patient", r["patient"]["nom"]),
+            ("Identifiant", r["patient"]["_id"]),
+            ("Motif", r.get("motif") or "Non précisé"),
+        ])
+    with b:
+        ui.titre("Informations du rendez-vous")
+        ui.details([
+            ("Médecin", r["medecin"]["nom"]),
+            ("Spécialité", r["medecin"]["specialite"]),
+            ("Date", ui.date_fr(r["date"])),
+            ("Heure", r["heure"]),
+        ])
+
+    st.divider()
+    statut = r["statut"]
+    debut = datetime.combine(
+        r["date"].date(), datetime.strptime(r["heure"], "%H:%M").time()
+    )
+    fin = debut + timedelta(minutes=30)
+    maintenant = datetime.now()
+
+    if statut == "CONFIRME":
+        ui.titre("Actions disponibles")
+        confirmer_annulation = st.checkbox(
+            "Je confirme l'annulation du rendez-vous",
+            key=f"annulation_confirmer_{rdv_id}",
+            disabled=debut <= maintenant,
+        )
+        a, b = st.columns(2)
+        try:
+            if a.button(
+                "Marquer absent", icon=":material/person_off:",
+                width="stretch", disabled=maintenant < fin,
+                key=f"plan_absent_{rdv_id}",
+            ) and datetime.now() >= fin:
+                c.marquer_absent(r["_id"])
+                ui.message("Patient marqué comme absent.")
+                st.rerun()
+
+            if b.button(
+                "Annuler le rendez-vous", icon=":material/event_busy:",
+                width="stretch", disabled=not confirmer_annulation or debut <= maintenant,
+                key=f"plan_annuler_{rdv_id}",
+            ) and confirmer_annulation and datetime.now() < debut:
+                c.annuler_rdv(r["_id"])
+                ui.message("Rendez-vous annulé.")
+                st.rerun()
+        except ErreurMetier as err:
+            st.error(str(err))
+        except PyMongoError:
+            st.error("Erreur lors de l'opération MongoDB.")
+    elif statut == "EN_ATTENTE":
+        st.info("Cette demande doit être traitée dans l'interface Demandes.")
+    else:
+        st.info("Aucune action disponible pour ce rendez-vous.")
+
+    if st.button("Fermer", width="stretch", key=f"plan_fermer_{rdv_id}"):
+        st.rerun()
 
 
 def planning(c):
@@ -1048,8 +1170,8 @@ def planning(c):
         st.session_state.planning_date += timedelta(days=7*n)
     def aujourd_hui():
         st.session_state.planning_date = date.today()
-    d = st.session_state.planning_date
-    lundi = d - timedelta(days=d.weekday())
+    jour_selectionne = st.session_state.planning_date
+    lundi = jour_selectionne - timedelta(days=jour_selectionne.weekday())
     samedi = lundi + timedelta(days=5)
     tous = [r for r in c.rdv_semaine(medecin_id, lundi, list(ui.STATUTS)) if r["date"].weekday() < 6]
     rdvs = [r for r in tous if r["statut"] in statuts]
@@ -1068,22 +1190,146 @@ def planning(c):
         f.button("Aujourd’hui", key="plan_today", on_click=aujourd_hui, width="stretch")
         st.date_input("Choisir une date", key="planning_date", format="DD/MM/YYYY", on_change=lambda: None)
         st.caption(f"{noms[medecin_id]} — {len(rdvs)} rendez-vous affichés")
-        st.html(_grille(rdvs, lundi))
+        resultat = calendrier_interactif(
+            data=_grille(rdvs, lundi, jour_selectionne),
+            key="calendrier_secretaire",
+            on_rdv_id_change=lambda: None,
+        )
         st.html('<div class="sec-legende">' + ''.join(ui.badge(s) for s in ui.STATUTS) + '</div>')
-    with st.container(key="carte_details_planning"):
-        ui.titre("Détails d’un rendez-vous")
-        if not rdvs:
-            st.info("Aucun rendez-vous pour cette sélection.")
+    rdv_id = resultat.rdv_id
+    if rdv_id and any(r["_id"] == rdv_id for r in rdvs):
+        details_rdv(c, rdv_id)
+
+
+@st.dialog("Détails de la demande", width="medium")
+def details_demande(c, rdv_id):
+    """Consulte la demande et permet son traitement."""
+    try:
+        r = c.base.rendez_vous.find_one({"_id": rdv_id})
+        if not r:
+            st.error("Demande introuvable.")
             return
-        choix = {r["_id"]: r for r in rdvs}
-        identifiant = st.selectbox("Sélectionner un rendez-vous", list(choix), format_func=lambda i: f'{ui.date_fr(choix[i]["date"], True)} à {choix[i]["heure"]} — {choix[i]["patient"]["nom"]}', key="plan_detail")
-        r = choix[identifiant]
+        patient = c.patient(r["patient"]["_id"]) or {}
+    except PyMongoError:
+        st.error("Impossible de consulter cette demande.")
+        return
+
+    def lignes(paires):
+        return "".join(
+            f'<div class="sec-dem-mini-ligne"><span>{e(libelle)}</span>'
+            f'<strong>{e(str(valeur))}</strong></div>'
+            for libelle, valeur in paires
+        )
+
+    infos_patient = lignes([
+        ("Nom", patient.get("nom") or r["patient"]["nom"]),
+        ("Identifiant", r["patient"]["_id"]),
+        ("Âge", f"{age(patient)} ans" if patient.get("date_naissance") else "Non renseigné"),
+        ("Téléphone", patient.get("telephone") or "Non renseigné"),
+        ("Ville", patient.get("ville") or "Non renseignée"),
+    ])
+    infos_rdv = lignes([
+        ("Médecin", r["medecin"]["nom"]),
+        ("Spécialité", r["medecin"]["specialite"]),
+        ("Date", ui.date_fr(r["date"], True)),
+        ("Heure", r["heure"]),
+        ("Motif", r.get("motif") or "Non précisé"),
+    ])
+
+    st.html(f"""
+    <style>
+      .sec-dem-mini {{ font-size: 13px; color: #142238; }}
+      .sec-dem-mini-entete {{
+          display: flex; align-items: center; justify-content: space-between;
+          gap: 8px; margin-bottom: 12px; color: #64748b;
+      }}
+      .sec-dem-mini-grille {{
+          display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+          gap: 10px;
+      }}
+      .sec-dem-mini-bloc {{
+          border: 1px solid #e1ece7; border-radius: 10px;
+          padding: 10px 12px; background: #fff; min-width: 0;
+      }}
+      .sec-dem-mini-titre {{
+          font-size: 14px; font-weight: 750; color: #087f5b;
+          margin-bottom: 5px; padding-bottom: 5px;
+          border-bottom: 1px solid #e8efec;
+      }}
+      .sec-dem-mini-ligne {{
+          display: grid; grid-template-columns: minmax(65px, 0.8fr) minmax(0, 1.6fr);
+          gap: 5px; align-items: baseline; padding: 5px 0;
+          border-bottom: 1px solid #edf2f4; line-height: 1.35;
+      }}
+      .sec-dem-mini-ligne:last-child {{ border-bottom: none; }}
+      .sec-dem-mini-ligne span {{ color: #64748b; }}
+      .sec-dem-mini-ligne strong {{
+          color: #142238; font-weight: 650; text-align: right;
+          overflow-wrap: anywhere;
+      }}
+      @media (max-width: 560px) {{
+          .sec-dem-mini-grille {{ grid-template-columns: 1fr; }}
+      }}
+    </style>
+    <div class="sec-dem-mini">
+      <div class="sec-dem-mini-entete">
+        <span>Demande {e(str(rdv_id))}</span>{ui.badge(r["statut"])}
+      </div>
+      <div class="sec-dem-mini-grille">
+        <div class="sec-dem-mini-bloc">
+          <div class="sec-dem-mini-titre">Patient</div>{infos_patient}
+        </div>
+        <div class="sec-dem-mini-bloc">
+          <div class="sec-dem-mini-titre">Rendez-vous</div>{infos_rdv}
+        </div>
+      </div>
+    </div>
+    """)
+
+    debut = datetime.combine(
+        r["date"].date(), datetime.strptime(r["heure"], "%H:%M").time()
+    )
+    if r["statut"] != "EN_ATTENTE":
+        st.info("Cette demande a déjà été traitée.")
+    elif debut <= datetime.now():
+        st.warning("Le créneau de cette demande est déjà passé.")
+    else:
+        confirmer_refus = st.checkbox(
+            "Je confirme le refus et la libération du créneau.",
+            key=f"dem_confirmer_refus_{rdv_id}",
+        )
         a, b = st.columns(2)
-        with a:
-            ui.details([("Patient", r["patient"]["nom"]), ("Identifiant", r["patient"]["_id"]), ("Médecin", r["medecin"]["nom"]), ("Spécialité", r["medecin"]["specialite"])])
-        with b:
-            ui.details([("Date", ui.date_fr(r["date"])), ("Heure", r["heure"]), ("Motif", r.get("motif") or "Non précisé")])
-            st.html(ui.badge(r["statut"]))
+        try:
+            if a.button(
+                "Confirmer", type="primary", icon=":material/check:",
+                key=f"dialog_dem_ok_{rdv_id}", width="stretch",
+                disabled=confirmer_refus,
+            ):
+                if datetime.now() >= debut:
+                    raise ErreurMetier("Le créneau de cette demande est déjà passé.")
+                c.confirmer_rdv(rdv_id)
+                ui.message("Rendez-vous confirmé.")
+                st.rerun()
+
+            if b.button(
+                "Refuser", icon=":material/close:",
+                key=f"dialog_dem_non_{rdv_id}", width="stretch",
+                disabled=not confirmer_refus,
+            ) and confirmer_refus:
+                if datetime.now() >= debut:
+                    raise ErreurMetier("Le créneau de cette demande est déjà passé.")
+                # Le service existant enregistre le statut ANNULE et libère le créneau.
+                # Revérifier que la demande est toujours en attente avant de l'appeler.
+                if not c.base.rendez_vous.find_one({"_id": rdv_id, "statut": "EN_ATTENTE"}):
+                    raise ErreurMetier("Cette demande n'est plus en attente.")
+                c.annuler_rdv(rdv_id)
+                ui.message("Demande refusée, créneau libéré.")
+                st.rerun()
+        except ErreurMetier as err:
+            st.error(str(err))
+        except PyMongoError:
+            st.error("Erreur lors de l'opération MongoDB.")
+
 
 
 def demandes(c):
@@ -1103,7 +1349,6 @@ def demandes(c):
     filtres = (texte, spec, med, jour_filtre)
     if st.session_state.get("filtres_demandes") != filtres:
         st.session_state.update(filtres_demandes=filtres, page_demandes=0)
-        st.session_state.pop("refus_demande", None)
     page = st.session_state.get("page_demandes", 0)
     taille = 8
     liste, total = c.chercher_demandes(texte=texte, specialite=spec, medecin_id=med, d=jour_filtre, page=page, taille=taille)
@@ -1116,32 +1361,19 @@ def demandes(c):
         if not liste:
             st.info("Aucune demande ne correspond à votre recherche.")
         else:
-            for col, titre in zip(st.columns([2,2,1.6,1,1]), ["Patient", "Médecin", "Date et heure", "Confirmer", "Refuser"]):
+            for col, titre in zip(st.columns([2,2,1.6,1.2]), ["Patient", "Médecin", "Date et heure", "Action"]):
                 col.markdown(f"**{titre}**")
             st.divider()
         for r in liste:
-            a,b,d,f,g = st.columns([2,2,1.6,1,1], vertical_alignment="center")
+            a,b,d,f = st.columns([2,2,1.6,1.2], vertical_alignment="center")
             a.html(ui.personne(r["patient"]["nom"], r["patient"]["_id"], 38))
             b.html(f'<b>{e(r["medecin"]["nom"])}</b><br>{e(r["medecin"]["specialite"])}')
             d.html(f'{ui.date_fr(r["date"], True)}<br><b>{e(r["heure"])}</b>')
-            if f.button("Confirmer", type="primary", key=f"dem_ok_{r['_id']}", width="stretch"):
-                c.confirmer_rdv(r["_id"])
-                ui.message("Rendez-vous confirmé.")
-                st.rerun()
-            if g.button("Refuser", key=f"dem_non_{r['_id']}", width="stretch"):
-                st.session_state.refus_demande = r["_id"]
-                st.rerun()
-            if st.session_state.get("refus_demande") == r["_id"]:
-                st.warning("Confirmer le refus ? Le créneau sera libéré.")
-                x,y = st.columns(2)
-                if x.button("Oui, refuser", key=f"refus_ok_{r['_id']}"):
-                    c.annuler_rdv(r["_id"])
-                    st.session_state.pop("refus_demande", None)
-                    ui.message("Demande refusée, créneau libéré.")
-                    st.rerun()
-                if y.button("Annuler", key=f"refus_non_{r['_id']}"):
-                    st.session_state.pop("refus_demande", None)
-                    st.rerun()
+            if f.button(
+                "Voir détails", icon=":material/visibility:",
+                key=f"dem_details_{r['_id']}", width="stretch",
+            ):
+                details_demande(c, r["_id"])
             st.divider()
         a,b,d,f = st.columns([3,1,1,1], vertical_alignment="center")
         a.caption(f"{page*taille+1 if total else 0}–{min((page+1)*taille,total)} sur {total} demandes")
