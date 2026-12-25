@@ -1,5 +1,5 @@
 """Interface MEDECIN : tableau de bord, agenda (A3), comptes rendus, dossiers patients (A4) et profil."""
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from html import escape as e
 from urllib.parse import quote
 
@@ -7,6 +7,7 @@ import streamlit as st
 
 import ui
 from donnees_reference import SPECIALITES
+from schema import APRES_MIDI, MATIN
 from services import TYPE_COMPTE_RENDU, TYPES_DOCUMENT, verifier_fichier
 from vues.commun import age
 
@@ -48,16 +49,50 @@ STYLE = """<style>
 .cf-logo span::after{content:"Gestion clinique intelligente";display:block;font-size:.72rem;font-weight:500;letter-spacing:0;color:#26314a}
 [class*="st-key-menu_"] button::before{content:"";width:18px;height:18px;margin-right:.45rem;flex:none;background:no-repeat center/contain}
 [class*="st-key-carte"]{padding:.95rem 1.2rem}
-.cf-adm{position:relative;height:118px;margin:0 -3rem;display:flex;align-items:center;padding-left:4.4rem;overflow:hidden}
+.cf-adm{position:relative;height:118px;margin-top:.8rem;display:flex;align-items:center;padding-left:1.4rem;overflow:hidden;background:#fff;border-radius:18px}
 .cf-adm img{position:absolute;right:0;top:0;height:100%;width:62%;object-fit:cover;-webkit-mask-image:linear-gradient(90deg,transparent,#000 18%);mask-image:linear-gradient(90deg,transparent,#000 18%)}
 .cf-adm div{position:relative;border-left:5px solid #0b8a5c;padding-left:1.1rem;color:#26314a}
 .cf-adm b{display:block;font-size:2rem;line-height:1.15;color:#101a33}
-.cf-feuille{position:fixed;bottom:0;pointer-events:none;z-index:0;width:4.3vw;mix-blend-mode:multiply}
-.cf-feuille.g{left:0;-webkit-mask-image:radial-gradient(ellipse at 0 100%,#000 50%,transparent 80%);mask-image:radial-gradient(ellipse at 0 100%,#000 50%,transparent 80%)}
-.cf-feuille.d{right:0;-webkit-mask-image:radial-gradient(ellipse at 100% 100%,#000 50%,transparent 80%);mask-image:radial-gradient(ellipse at 100% 100%,#000 50%,transparent 80%)}
 .cf-kpi{display:flex;align-items:center;gap:1rem}
 .cf-kpi .i{width:60px;height:60px;border-radius:50%;display:flex;align-items:center;justify-content:center;flex:none}
 .cf-kpi .v{font-size:1.75rem;font-weight:800;color:#101a33;line-height:1.1}
+.cf-tm{margin-top:1rem;color:#56617a}.cf-tm b{display:block;font-size:1.65rem;line-height:1.2;color:#101a33}
+.md-k{display:grid;grid-template-columns:repeat(4,1fr);gap:.8rem}.md-k>div{background:#fff;border-radius:14px;padding:.75rem 1.1rem;box-shadow:0 4px 16px rgba(16,80,60,.06)}
+.md-k span{color:#56617a;font-size:.82rem}.md-k b{display:block;font-size:1.55rem;color:#101a33;line-height:1.25}
+.md-bar{height:6px;border-radius:99px;background:#e2f6ed;margin-top:.4rem;overflow:hidden}.md-bar i{display:block;height:100%;background:#0b8a5c}
+.md-next{display:flex;flex-wrap:wrap;gap:.6rem 2.4rem;align-items:center;background:#0f3d32;color:#fff;border-radius:14px;padding:.85rem 1.3rem}
+.md-next small{display:block;color:#a9d5c6;font-size:.75rem;text-transform:uppercase}.md-next .h{font-size:1.65rem;font-weight:750}
+[class*="st-key-liste_jour"] button{justify-content:flex-start;border-radius:12px!important;min-height:3rem}
+[class*="st-key-liste_jour"] button>div{justify-content:flex-start;width:100%}
+[class*="st-key-liste_jour"] button[kind="primary"]{background:#e2f6ed;color:#101a33;border-color:#0b8a5c}
+.md-w{display:grid;grid-template-columns:56px repeat(6,minmax(112px,1fr));min-width:760px;font-size:.82rem}
+.md-w>div{border-bottom:1px solid #eef1f4;border-left:1px solid #eef1f4;min-height:38px;padding:3px}
+.md-w .hh{border-left:none;color:#56617a;padding-top:9px}
+.md-w .jj{text-align:center;font-weight:700;color:#101a33;padding:.45rem 0;border-left:none}.md-w .jj.on{color:#0b8a5c;background:#e2f6ed;border-radius:9px 9px 0 0}
+.md-ev{border-radius:6px;padding:5px 7px;border-left:3px solid;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.md-CONFIRME{background:#ecfdf3;border-color:#12a150;color:#07633f}.md-EN_ATTENTE{background:#fff7e6;border-color:#f0a500;color:#7a4d00}
+.md-TERMINE{background:#eff6ff;border-color:#3b82f6;color:#134f86}.md-ABSENT{background:#f2f4f7;border-color:#98a2b3;color:#475467}
+[data-testid="stAppViewContainer"]{background:#f5f7f8}
+[data-testid="stAppViewContainer"]::after,[data-testid="stAppViewContainer"]::before{display:none}
+.st-key-burger{position:absolute;left:.6rem;top:1.15rem;z-index:20;width:auto}
+.st-key-burger button{border:1px solid #e3e8ec;border-radius:8px!important;background:#fff;min-height:2.4rem}
+.st-key-nav{padding-left:.4rem}
+.st-key-nav .cf-logo{margin-left:1.3rem}
+.st-key-carte_semaine button>div{justify-content:flex-start;width:100%}
+[class*="st-key-carte"]{border:1px solid #e3e8ec!important;border-radius:10px!important;box-shadow:none!important}
+.st-key-carte_entete{position:sticky;top:0;z-index:15;background:#fff}
+.cf-pat{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem 2.2rem}.cf-pat small{display:block;color:#56617a;font-size:.75rem}.cf-pat b{color:#101a33}
+.cf-th{color:#56617a;font-size:.76rem;font-weight:700;text-transform:uppercase}
+[class*="st-key-ligne_"]{border-top:1px solid #edf0f2;padding:.3rem 0}
+[class*="st-key-ligne_"] button{min-height:2rem;padding:.15rem .7rem}
+.st-key-carte_semaine [data-testid="stVerticalBlock"]{gap:0}
+.st-key-carte_semaine [data-testid="stHorizontalBlock"]{gap:4px;border-top:1px solid #edf0f2;min-height:2.3rem;align-items:center}
+.st-key-carte_semaine button{justify-content:flex-start;min-height:1.95rem;padding:0 .5rem;border:0;border-left:3px solid;border-radius:5px!important;font-size:.8rem}
+.st-key-carte_semaine button p{font-size:.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+[class*="st-key-w_CONFIRME"] button{background:#e7f7ee;border-color:#12a150;color:#07633f}
+[class*="st-key-w_EN_ATTENTE"] button{background:#fff4dc;border-color:#f0a500;color:#7a4d00}
+[class*="st-key-w_TERMINE"] button{background:#e8f1fd;border-color:#3b82f6;color:#134f86}
+[class*="st-key-w_ABSENT"] button{background:#eef0f3;border-color:#98a2b3;color:#475467}
 .cf-sec{display:flex;align-items:center;gap:.7rem;font-weight:750;font-size:1.2rem;color:#101a33}
 .md-date{width:64px;height:64px;border-radius:14px;background:#e2f6ed;color:#07694a;display:flex;flex-direction:column;align-items:center;justify-content:center;line-height:1.15;flex:none}
 .md-date b{font-size:1.25rem}
@@ -76,19 +111,35 @@ STYLE = """<style>
 
 
 # ----------------------------------------------------------------- composants
-def _page(c, titre, sous=""):
+def _page(c, titre, sous="", bandeau=False):
     """Style, feuilles et bandeau. Renvoie la fiche du medecin connecte."""
     st.html(STYLE)
-    st.html('<img class="cf-feuille g" src="app/static/feuille_g.jpg" alt="">'
-            '<img class="cf-feuille d" src="app/static/feuille_d.jpg" alt="">')
+    cache = st.session_state.get("menu_cache", False)
+    if st.button("", key="burger", icon=":material/menu:", help="Afficher le menu" if cache else "Cacher le menu"):
+        st.session_state.menu_cache = not cache
+        st.rerun()
+    if cache:
+        st.html('<style>[class*="st-key-menu_"]{display:none}</style>')
     moi = c.medecin(st.session_state.compte_id)
-    st.html(f'<div class="cf-adm"><img src="app/static/admin_hero.jpg" alt=""><div><b>{e(titre.format(nom=moi["nom"]))}</b>'
-            f'{e(sous or moi["nom"] + " · " + moi["specialite"])}</div></div>')
+    titre, sous = e(titre.format(nom=moi["nom"])), e(sous or moi["nom"] + " · " + moi["specialite"])
+    if bandeau:
+        st.html(f'<div class="cf-adm"><img src="app/static/admin_hero.jpg" alt=""><div><b>{titre}</b>{sous}</div></div>')
+    else:
+        st.html(f'<div class="cf-tm"><b>{titre}</b>{sous}</div>')
     return moi
 
 
 def _section(titre, icone):
     st.html(f'<div class="cf-sec">{_svg(icone)}{e(titre)}</div>')
+
+
+def _entete_patient(p, champs=()):
+    """Bandeau patient, qui reste visible quand on fait defiler la page."""
+    infos = [("Patient", p["nom"]), ("Identifiant", p["_id"]), ("Âge", f"{age(p)} ans"),
+             ("Téléphone", p["telephone"]), *champs]
+    alerte = f'<span class="md-al"><b>Allergies :</b> {e(", ".join(p["allergies"]))}</span>' if p["allergies"] else ""
+    st.html('<div class="cf-pat">' + "".join(f"<div><small>{e(t)}</small><b>{e(str(v))}</b></div>" for t, v in infos)
+            + alerte + "</div>")
 
 
 def _kpi(cle, icone, couleur, fond, valeur, libelle):
@@ -127,26 +178,31 @@ def _confirmer(question, action, succes):
         st.rerun()
 
 
-def _carte_rdv(c, r, prefixe):
-    """Une ligne : date, patient, service, statut et les boutons permis par le statut."""
+COLONNES = [1.3, 2, 1.6, 1, 2.2]
+
+
+def _entetes(colonnes, titres):
+    for col, t in zip(st.columns(colonnes), titres):
+        col.html(f'<div class="cf-th">{t}</div>')
+
+
+def _ligne_rdv(c, r):
+    """Une ligne de tableau : heure, patient, motif, statut et les actions permises."""
     medecin_id, nom = st.session_state.compte_id, r["patient"]["nom"]
-    ouvert = r["statut"] in ("EN_ATTENTE", "CONFIRME")
-    with st.container(key=f"carte_{prefixe}_{r['_id']}"):
-        a, b, x = st.columns([2.6, .7, 2.2], vertical_alignment="center")
-        a.html(f'<div class="md-rdv"><div class="md-date"><b>{r["date"].day:02d}</b>{r["date"].month:02d}</div>'
-               f'<div><strong>{e(nom)}</strong>{ui.date_fr(r["date"], court=True)} à {r["heure"]} · '
-               f'{e(r["medecin"]["specialite"])}</div></div>')
-        b.html(ui.badge(r["statut"]))
+    with st.container(key=f"ligne_{r['_id']}"):
+        a, b, m, d, x = st.columns(COLONNES, vertical_alignment="center")
+        a.html(f'<b>{r["heure"]}</b> <span class="md-s">· {r["date"]:%d/%m}</span>')
+        b.html(f"<b>{e(nom)}</b>")
+        m.html(f'<span class="md-s">{e(r.get("motif") or "—")}</span>')
+        d.html(ui.badge(r["statut"]))
         with x, st.container(horizontal=True, horizontal_alignment="right", gap="small"):
-            if r["statut"] == "EN_ATTENTE" and st.button("Confirmer", key=f"{prefixe}_ok_{r['_id']}",
-                                                         icon=":material/check_box:"):
+            if r["statut"] == "EN_ATTENTE" and st.button("Confirmer", key=f"l_ok_{r['_id']}"):
                 _confirmer(f"Confirmer le rendez-vous de {nom} ?",
                            lambda: c.confirmer_par_medecin(r["_id"], medecin_id), "Rendez-vous confirmé")
-            if ouvert and not _commence(r) and st.button("Annuler", key=f"{prefixe}_non_{r['_id']}",
-                                                         icon=":material/cancel:"):
+            if r["statut"] in ("EN_ATTENTE", "CONFIRME") and not _commence(r) and st.button("Annuler", key=f"l_non_{r['_id']}"):
                 _confirmer(f"Annuler le rendez-vous de {nom} ? Le créneau sera libéré.",
                            lambda: c.annuler_par_medecin(r["_id"], medecin_id), "Rendez-vous annulé")
-            if st.button("Détail", key=f"{prefixe}_det_{r['_id']}", icon=":material/visibility:"):
+            if st.button("Détail", key=f"l_det_{r['_id']}", icon=":material/visibility:"):
                 _ouvrir(r)
 
 
@@ -197,16 +253,15 @@ def _detail(c, rdv_id):
     du_patient = [x for x in documents if not x["metadata"].get("medecin")]
     medicaux = [x for x in documents if x["metadata"].get("medecin")]
 
+    with st.container(key="carte_entete"):
+        _entete_patient(p)
     gauche, droite = st.columns([1, 1.25], gap="medium")
     with gauche:
         with st.container(key="carte_infos"):
-            _section("Informations", "profil")
+            _section("Rendez-vous", "agenda")
             st.html(ui.badge(r["statut"]))
-            ui.details([("Patient", p["nom"]), ("Identifiant", pid), ("Âge", f"{age(p)} ans"),
-                        ("Téléphone", p["telephone"]), ("Service", r["medecin"]["specialite"]),
+            ui.details([("Service", r["medecin"]["specialite"]),
                         ("Date", ui.date_fr(r["date"])), ("Heure", r["heure"]), ("Motif", r.get("motif") or "—")])
-            if p["allergies"]:
-                st.html(f'<div class="md-al"><b>Allergies :</b> {e(", ".join(p["allergies"]))}</div>')
             if r["statut"] in ("EN_ATTENTE", "CONFIRME") and _commence(r):
                 if st.button("Patient absent", icon=":material/person_off:", width="stretch"):
                     _confirmer(f"Marquer {p['nom']} absent ? Cette action est définitive.",
@@ -300,7 +355,7 @@ def _compte_rendu(c, r, x):
 
 # ----------------------------------------------------------------- les pages
 def tableau_de_bord(c):
-    moi = _page(c, "Bonjour, {nom}", ui.date_fr(date.today()))
+    moi = _page(c, "Bonjour, {nom}", ui.date_fr(date.today()), bandeau=True)
     if _detail_demande(c):
         return
     n = c.chiffres_medecin(moi["_id"])
@@ -320,30 +375,121 @@ def tableau_de_bord(c):
     if not liste:
         with st.container(key="carte_vide"):
             st.info("Aucun rendez-vous aujourd'hui.")
-    for r in liste:
-        _carte_rdv(c, r, "jour")
+    if liste:
+        with st.container(key="carte_table_jour"):
+            _entetes(COLONNES, ["Heure", "Patient", "Motif", "Statut", ""])
+            for r in liste:
+                _ligne_rdv(c, r)
+
+
+ICONES = {"CONFIRME": ":green[:material/schedule:]", "EN_ATTENTE": ":orange[:material/hourglass_top:]",
+          "TERMINE": ":blue[:material/check_circle:]", "ABSENT": ":gray[:material/person_off:]",
+          "ANNULE": ":red[:material/cancel:]"}
+
+
+def _jour(c, medecin_id, d):
+    """Compteurs, prochain patient, puis la liste du jour a gauche et le patient choisi a droite."""
+    tout = c.agenda_du_jour(medecin_id, d, avec_annules=True)
+    liste = [r for r in tout if r["statut"] != "ANNULE"]          # les compteurs ignorent les annules
+    ouverts = [r for r in liste if r["statut"] in ("CONFIRME", "EN_ATTENTE")]
+    faits = sum(r["statut"] == "TERMINE" for r in liste)
+    part = round(100 * (len(liste) - len(ouverts)) / len(liste)) if liste else 0
+    st.html('<div class="md-k">'
+            f'<div><span>Rendez-vous</span><b>{len(liste)}</b></div><div><span>À voir</span><b>{len(ouverts)}</b></div>'
+            f'<div><span>Terminés</span><b>{faits}</b></div>'
+            f'<div><span>Journée traitée</span><b>{part} %</b><div class="md-bar"><i style="width:{part}%"></i></div></div></div>')
+    if not tout:
+        with st.container(key="carte_vide"):
+            st.info("Aucun rendez-vous ce jour-là. Choisissez une autre date.")
+        return
+    if ouverts and d == date.today():
+        r = ouverts[0]
+        st.html(f'<div class="md-next"><div class="h">{r["heure"]}</div>'
+                f'<div><small>{"À recevoir" if _commence(r) else "Prochain patient"}</small><b>{e(r["patient"]["nom"])}</b></div>'
+                f'<div><small>Motif</small><b>{e(r.get("motif") or "Non précisé")}</b></div>'
+                f'<div><small>Allergies</small><b>{e(", ".join(r["allergies"]) or "Aucune connue")}</b></div></div>')
+    gauche, droite = st.columns([1, 1.1], gap="medium")
+    with gauche, st.container(key="carte_agenda"):
+        _section(ui.date_fr(d), "agenda")
+        filtre = st.pills("Filtre", list(FILTRES), default="Tous", key="filtre_jour",
+                          label_visibility="collapsed") or "Tous"
+        visibles = [r for r in tout if not FILTRES[filtre] or r["statut"] == FILTRES[filtre]]
+        ids = [r["_id"] for r in visibles]
+        if st.session_state.get("rdv_choisi") not in ids:
+            a_voir = [r["_id"] for r in visibles if r["statut"] in ("CONFIRME", "EN_ATTENTE")]
+            st.session_state.rdv_choisi = (a_voir or ids or [None])[0]
+        with st.container(key="liste_jour", gap="small"):
+            for r in visibles:
+                alerte = "  :red[:material/warning:]" if r["allergies"] else ""
+                if st.button(f"{ICONES[r['statut']]}  **{r['heure']}** · {r['patient']['nom']} · "
+                             f"{r.get('motif') or '—'}{alerte}", key=f"j_{r['_id']}", width="stretch",
+                             type="primary" if r["_id"] == st.session_state.rdv_choisi else "secondary"):
+                    st.session_state.rdv_choisi = r["_id"]
+                    st.rerun()
+        if not visibles:
+            st.caption("Aucun rendez-vous dans ce filtre.")
+    with droite, st.container(key="carte_consultation"):
+        choisi = next((r for r in visibles if r["_id"] == st.session_state.rdv_choisi), None)
+        if not choisi:
+            st.caption("Sélectionnez un rendez-vous dans la liste.")
+            return
+        _panneau(c, medecin_id, choisi)
+
+
+def _panneau(c, medecin_id, r):
+    """Patient choisi : actions permises par le statut, puis compte rendu."""
+    nom = r["patient"]["nom"]
+    st.html(ui.personne(nom, f"{r['heure']} · {r.get('motif') or 'Motif non précisé'} · {r['telephone']}", 44))
+    if r["allergies"]:
+        st.html(f'<div class="md-al"><b>Allergies :</b> {e(", ".join(r["allergies"]))}</div>')
+    with st.container(horizontal=True, gap="small"):
+        if st.button("Détail et documents", key=f"pan_det_{r['_id']}", icon=":material/visibility:"):
+            _ouvrir(r)
+        if r["statut"] == "EN_ATTENTE" and st.button("Confirmer", key=f"pan_ok_{r['_id']}", icon=":material/check_box:"):
+            _confirmer(f"Confirmer le rendez-vous de {nom} ?",
+                       lambda: c.confirmer_par_medecin(r["_id"], medecin_id), "Rendez-vous confirmé")
+        if r["statut"] in ("EN_ATTENTE", "CONFIRME"):
+            if not _commence(r):
+                if st.button("Annuler", key=f"pan_non_{r['_id']}", icon=":material/cancel:"):
+                    _confirmer(f"Annuler le rendez-vous de {nom} ? Le créneau sera libéré.",
+                               lambda: c.annuler_par_medecin(r["_id"], medecin_id), "Rendez-vous annulé")
+            elif st.button("Patient absent", key=f"pan_abs_{r['_id']}", icon=":material/person_off:"):
+                _confirmer(f"Marquer {nom} absent ? Cette action est définitive.",
+                           lambda: c.marquer_absent(r["_id"], medecin_id), "Patient marqué absent")
+    complet = c.rdv_du_medecin(r["_id"], medecin_id)
+    _compte_rendu(c, complet, c.consultation_du_rdv(complet))
+
+
+def _semaine(c, medecin_id, d):
+    lundi = d - timedelta(days=d.weekday())
+    liste = c.rdv_semaine(medecin_id, lundi, ["EN_ATTENTE", "CONFIRME", "TERMINE", "ABSENT"])
+    jours = [lundi + timedelta(days=i) for i in range(6)]         # la clinique est fermee le dimanche
+    cases = {(r["date"].date(), r["heure"]): r for r in liste}
+    with st.container(key="carte_semaine"):
+        _section(f"Semaine du {ui.date_fr(lundi).lower()} · {len(liste)} rendez-vous", "agenda")
+        largeurs = [.45] + [1] * 6
+        _entetes(largeurs, [""] + [f"{ui.JOURS[j.weekday()][:3]} {j.day}" + (" •" if j == date.today() else "")
+                                   for j in jours])
+        for h in MATIN + APRES_MIDI:
+            colonnes = st.columns(largeurs, vertical_alignment="center")
+            colonnes[0].html(f'<span class="md-s">{h}</span>')
+            for col, j in zip(colonnes[1:], jours):
+                r = cases.get((j, h))
+                if r and col.button(r["patient"]["nom"], key=f"w_{r['statut']}_{r['_id']}", width="stretch",
+                                    help=r.get("motif") or None):
+                    _ouvrir(r)
+    st.caption("Cliquez sur un rendez-vous pour l'ouvrir. Vert : confirmé · Orange : en attente · "
+               "Bleu : terminé · Gris : absent")
 
 
 def agenda(c):
     moi = _page(c, "Mon agenda")
     if _detail_demande(c):
         return
-    a, b = st.columns([3, 1], vertical_alignment="center")
-    statut = a.pills("Statut", list(FILTRES), default="Tous", key="statut_agenda", label_visibility="collapsed") or "Tous"
-    periode = b.segmented_control("Période", ["À venir", "Passés"], default="À venir", key="periode",
-                                  label_visibility="collapsed") or "À venir"
-    if st.session_state.get("filtre_vu") != (statut, periode):       # nouveau filtre : retour page 1
-        st.session_state.filtre_vu, st.session_state.n_agenda = (statut, periode), 0
-    liste, total = c.mes_rdv(moi["_id"], FILTRES[statut], periode == "Passés",
-                             st.session_state.get("n_agenda", 0), PAR_PAGE)
-    st.html(f'<div class="md-s">{ui.nombre(total)} rendez-vous</div>')
-    if not liste:
-        with st.container(key="carte_vide"):
-            st.info("Aucun rendez-vous avec ce filtre.")
-        return
-    for r in liste:
-        _carte_rdv(c, r, "ag")
-    _pagination("n_agenda", total, PAR_PAGE)
+    a, _, b = st.columns([1, 2, 1], vertical_alignment="bottom")
+    vue = a.segmented_control("Vue", ["Semaine", "Jour"], default="Semaine", key="vue_agenda") or "Semaine"
+    d = b.date_input("Date", date.today(), format="DD/MM/YYYY")
+    (_jour if vue == "Jour" else _semaine)(c, moi["_id"], d)
 
 
 def comptes_rendus(c):
@@ -353,13 +499,14 @@ def comptes_rendus(c):
     liste, total = c.rdv_a_rediger(moi["_id"], st.session_state.get("n_cr", 0), PAR_PAGE)
     with st.container(key="carte_liste_cr"):
         _section(f"Consultations ({ui.nombre(total)})", "rapport")
+        _entetes([2.4, 1, 1, 1.2], ["Patient", "Statut", "Compte rendu", ""])
         for r in liste:
-            a, b, x, y = st.columns([2.4, 1, 1, 1.2], vertical_alignment="center")
+            a, b, x, y = st.container(key=f"ligne_cr_{r['_id']}").columns([2.4, 1, 1, 1.2], vertical_alignment="center")
             a.html(ui.personne(r["patient"]["nom"], f"{ui.date_fr(r['date'], court=True)} à {r['heure']}", 38))
             b.html(ui.badge(r["statut"]))
             x.html('<span class="cf-b vert">Rédigé</span>' if r["redige"] else '<span class="cf-b jaune">Non rédigé</span>')
-            if y.button("Voir / Modifier" if r["redige"] else "Rédiger", key=f"cr_{r['_id']}", width="stretch",
-                        type="secondary" if r["redige"] else "primary"):
+            if y.button("Voir / Modifier" if r["redige"] else "Rédiger", key=f"cr_{r['_id']}",
+                        icon=":material/visibility:" if r["redige"] else ":material/edit:"):
                 _ouvrir(r)
         if not liste:
             st.info("Aucune consultation pour le moment.")
@@ -403,9 +550,7 @@ def dossiers(c):
     with x, st.container(key="carte_detail_rdv"):
         _section("Détail du RDV", "rapport")
         p = c.patient(pid)
-        st.html(f'<div class="md-s">{e(p["nom"])} · {age(p)} ans · {e(p["telephone"])}</div>')
-        if p["allergies"]:
-            st.html(f'<div class="md-al"><b>Allergies :</b> {e(", ".join(p["allergies"]))}</div>')
+        _entete_patient(p)
         onglet_cr, onglet_docs = st.tabs(["Compte rendu", "Documents"])
         with onglet_cr:
             r = next((r for r in rdvs if r["_id"] == st.session_state.dossier_rdv), None)
@@ -436,12 +581,11 @@ def profil(c):
             st.rerun()
     with b, st.container(key="carte_compte"), st.form("mot_de_passe", clear_on_submit=True, border=False):
         _section("Changer mon mot de passe", "coche")
-        ancien = st.text_input("Mot de passe actuel", type="password")
         nouveau = st.text_input("Nouveau mot de passe (8 caractères minimum)", type="password")
         confirmation = st.text_input("Confirmer le nouveau mot de passe", type="password")
         if st.form_submit_button("Modifier le mot de passe", type="primary"):
             if nouveau != confirmation:
                 st.error("Les deux nouveaux mots de passe sont différents.")
             else:
-                c.changer_mot_de_passe(moi["_id"], ancien, nouveau)
+                c.changer_mot_de_passe(moi["_id"], nouveau)
                 st.success("Mot de passe modifié.")

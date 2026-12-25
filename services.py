@@ -4,7 +4,6 @@ L'interface (app.py et vues/) appelle ces fonctions et ne parle jamais directeme
 import re
 from datetime import date, datetime, timedelta
 
-import hmac
 import os
 
 from bson import ObjectId
@@ -239,11 +238,9 @@ class Clinique:
             raise ErreurMetier("Numéro de téléphone invalide.")
         self.base.medecins.update_one({"_id": medecin_id}, {"$set": {"telephone": telephone.strip()}})
 
-    def changer_mot_de_passe(self, identifiant, ancien, nouveau):
+    def changer_mot_de_passe(self, identifiant, nouveau):
+        """Pour l'utilisateur deja connecte : l'ancien mot de passe n'est pas redemande."""
         from vues.login import hacher                 # meme hachage que la page de connexion
-        compte = self.base.comptes.find_one({"_id": identifiant})
-        if not compte or not hmac.compare_digest(hacher(ancien, compte["sel"]), compte["hash"]):
-            raise ErreurMetier("Le mot de passe actuel est incorrect.")
         if len(nouveau) < 8:
             raise ErreurMetier("Le nouveau mot de passe doit avoir au moins 8 caractères.")
         sel = os.urandom(16)
