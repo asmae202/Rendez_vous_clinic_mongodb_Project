@@ -605,7 +605,8 @@ def dashboard(c):
             "CONFIRME": "#087f5b",
             "EN_ATTENTE": "#eab308",
             "TERMINE": "#64748b",
-            "ANNULE": "#ef4444"
+            "ANNULE": "#ef4444",
+            "REJETE": "#be123c"
         }
 
         labels = [
@@ -1162,7 +1163,7 @@ def planning(c):
         specialite = a.selectbox("Spécialité", ["Toutes"] + list(SPECIALITES), key="plan_spec")
         noms = {m["_id"]: m["nom"] for m in c.medecins(None if specialite == "Toutes" else specialite)}
         medecin_id = b.selectbox("Médecin", list(noms), format_func=noms.get, key="plan_med")
-        statuts = d.multiselect("Statuts", list(ui.STATUTS), default=[s for s in ui.STATUTS if s != "ANNULE"], format_func=lambda s: ui.STATUTS[s][0], key="plan_statuts")
+        statuts = d.multiselect("Statuts", list(ui.STATUTS), default=[s for s in ui.STATUTS if s not in ("ANNULE", "REJETE")], format_func=lambda s: ui.STATUTS[s][0], key="plan_statuts")
     if not medecin_id:
         st.info("Aucun médecin disponible.")
         return
@@ -1201,6 +1202,19 @@ def planning(c):
         details_rdv(c, rdv_id)
 
 
+def _badge_priorite(r):
+    """Les anciens rendez-vous sans priorité sont considérés comme normaux."""
+    urgente = r.get("priorite") == "URGENTE"
+    libelle = "Urgente" if urgente else "Normale"
+    fond = "#FCE2E5" if urgente else "#EDF2F4"
+    couleur = "#A21D37" if urgente else "#475569"
+    return (
+        f'<span style="display:inline-block;padding:5px 10px;border-radius:8px;'
+        f'background:{fond};color:{couleur};font-size:13px;font-weight:700;">'
+        f'{libelle}</span>'
+    )
+
+
 @st.dialog("Détails de la demande", width="medium")
 def details_demande(c, rdv_id):
     """Consulte la demande et permet son traitement."""
@@ -1234,7 +1248,8 @@ def details_demande(c, rdv_id):
         ("Date", ui.date_fr(r["date"], True)),
         ("Heure", r["heure"]),
         ("Motif", r.get("motif") or "Non précisé"),
-    ])
+    ] + ([("Motif du rejet", r.get("motif_rejet") or "Non renseigné")]
+         if r["statut"] == "REJETE" else []))
 
     st.html(f"""
     <style>
@@ -1273,7 +1288,7 @@ def details_demande(c, rdv_id):
     </style>
     <div class="sec-dem-mini">
       <div class="sec-dem-mini-entete">
-        <span>Demande {e(str(rdv_id))}</span>{ui.badge(r["statut"])}
+        <span>Demande {e(str(rdv_id))}</span><span>{_badge_priorite(r)} &nbsp; {ui.badge(r["statut"])}</span>
       </div>
       <div class="sec-dem-mini-grille">
         <div class="sec-dem-mini-bloc">
@@ -1298,6 +1313,13 @@ def details_demande(c, rdv_id):
             "Je confirme le refus et la libération du créneau.",
             key=f"dem_confirmer_refus_{rdv_id}",
         )
+        motif_rejet = ""
+        if confirmer_refus:
+            motif_rejet = st.text_input(
+                "Motif du rejet *", max_chars=500,
+                placeholder="Précisez la raison du refus",
+                key=f"dem_motif_rejet_{rdv_id}",
+            )
         a, b = st.columns(2)
         try:
             if a.button(
@@ -1314,15 +1336,11 @@ def details_demande(c, rdv_id):
             if b.button(
                 "Refuser", icon=":material/close:",
                 key=f"dialog_dem_non_{rdv_id}", width="stretch",
-                disabled=not confirmer_refus,
+                disabled=not confirmer_refus or not motif_rejet.strip(),
             ) and confirmer_refus:
                 if datetime.now() >= debut:
                     raise ErreurMetier("Le créneau de cette demande est déjà passé.")
-                # Le service existant enregistre le statut ANNULE et libère le créneau.
-                # Revérifier que la demande est toujours en attente avant de l'appeler.
-                if not c.base.rendez_vous.find_one({"_id": rdv_id, "statut": "EN_ATTENTE"}):
-                    raise ErreurMetier("Cette demande n'est plus en attente.")
-                c.annuler_rdv(rdv_id)
+                c.rejeter_rdv(rdv_id, motif_rejet)
                 ui.message("Demande refusée, créneau libéré.")
                 st.rerun()
         except ErreurMetier as err:
@@ -1361,14 +1379,15 @@ def demandes(c):
         if not liste:
             st.info("Aucune demande ne correspond à votre recherche.")
         else:
-            for col, titre in zip(st.columns([2,2,1.6,1.2]), ["Patient", "Médecin", "Date et heure", "Action"]):
+            for col, titre in zip(st.columns([2,2,1.6,1.1,1.2]), ["Patient", "Médecin", "Date et heure", "Priorité", "Action"]):
                 col.markdown(f"**{titre}**")
             st.divider()
         for r in liste:
-            a,b,d,f = st.columns([2,2,1.6,1.2], vertical_alignment="center")
+            a,b,d,prio,f = st.columns([2,2,1.6,1.1,1.2], vertical_alignment="center")
             a.html(ui.personne(r["patient"]["nom"], r["patient"]["_id"], 38))
             b.html(f'<b>{e(r["medecin"]["nom"])}</b><br>{e(r["medecin"]["specialite"])}')
             d.html(f'{ui.date_fr(r["date"], True)}<br><b>{e(r["heure"])}</b>')
+            prio.html(_badge_priorite(r))
             if f.button(
                 "Voir détails", icon=":material/visibility:",
                 key=f"dem_details_{r['_id']}", width="stretch",

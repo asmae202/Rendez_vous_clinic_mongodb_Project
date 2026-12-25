@@ -33,10 +33,12 @@ class Clinique:
             libres = [h for h in libres if h > maintenant]
         return libres
 
-    def prendre_rdv(self, patient_id, medecin_id, d: date, heure, motif="", statut="CONFIRME", panne=False):
+    def prendre_rdv(self, patient_id, medecin_id, d: date, heure, motif="", statut="CONFIRME", panne=False, priorite="NORMALE"):
         """A2. TRANSACTION : reserver le creneau ET creer le rendez-vous. Tout reussit ou rien.
         panne=True simule un arret entre les deux ecritures (essai d'annulation de l'E5).
         """
+        if priorite not in ("NORMALE", "URGENTE"):
+            raise ErreurMetier("Priorité invalide.")
         if datetime.strptime(f"{d} {heure}", "%Y-%m-%d %H:%M") < datetime.now():
             raise ErreurMetier("Ce créneau est déjà passé.")
         patient = self.base.patients.find_one({"_id": patient_id}, {"nom": 1})
@@ -52,6 +54,7 @@ class Clinique:
             "heure": heure,
             "motif": motif.strip()[:200],
             "statut": statut,
+            "priorite": priorite,
         }
 
         def operations(session):
@@ -115,6 +118,36 @@ class Clinique:
             self.base.agendas.update_one(
                 {"_id": f"{rdv['medecin']['_id']}_{rdv['date'].date().isoformat()}", "creneaux.heure": rdv["heure"]},
                 {"$set": {"creneaux.$.libre": True}}, session=session)
+        with self.client.start_session() as session:
+            session.with_transaction(operations)
+
+    def rejeter_rdv(self, rdv_id, motif_rejet):
+        """Rejette une demande en attente et libère son créneau dans une transaction."""
+        motif_rejet = (motif_rejet or "").strip()
+        if not motif_rejet:
+            raise ErreurMetier("Le motif du rejet est obligatoire.")
+        if len(motif_rejet) > 500:
+            raise ErreurMetier("Le motif du rejet ne doit pas dépasser 500 caractères.")
+
+        def operations(session):
+            rdv = self.base.rendez_vous.find_one_and_update(
+                {"_id": rdv_id, "statut": "EN_ATTENTE",
+                 **self._a_partir_de_maintenant()},
+                {"$set": {"statut": "REJETE", "motif_rejet": motif_rejet}},
+                session=session,
+            )
+            if not rdv:
+                raise ErreurMetier("Cette demande a déjà été traitée ou son créneau est passé.")
+
+            resultat = self.base.agendas.update_one(
+                {"_id": f"{rdv['medecin']['_id']}_{rdv['date'].date().isoformat()}",
+                 "creneaux": {"$elemMatch": {"heure": rdv["heure"], "libre": False}}},
+                {"$set": {"creneaux.$.libre": True}},
+                session=session,
+            )
+            if resultat.modified_count != 1:
+                raise ErreurMetier("Impossible de libérer le créneau associé à cette demande.")
+
         with self.client.start_session() as session:
             session.with_transaction(operations)
 
@@ -214,18 +247,22 @@ class Clinique:
             filtre
         )
 
-        curseur = (
-            self.base.rendez_vous.find(filtre)
-            .sort([
-                ("date", 1),
-                ("heure", 1),
-                ("_id", 1)
-            ])
-            .skip(page * taille)
-            .limit(taille)
-        )
+        # Trier toutes les demandes avant la pagination.
+        # Les demandes sans champ priorite ont le même rang que NORMALE.
+        pipeline = [
+            {"$match": filtre},
+            {"$addFields": {
+                "_rang_priorite": {"$cond": [
+                    {"$eq": ["$priorite", "URGENTE"]}, 0, 1
+                ]}
+            }},
+            {"$sort": {"_rang_priorite": 1, "date": 1, "heure": 1, "_id": 1}},
+            {"$skip": page * taille},
+            {"$limit": taille},
+            {"$project": {"_rang_priorite": 0}},
+        ]
 
-        return list(curseur), total
+        return list(self.base.rendez_vous.aggregate(pipeline)), total
     def rdv_du_jour(self, limite=5):
         return list(self.base.rendez_vous.find({
             "statut": {"$in": ["CONFIRME", "EN_ATTENTE"]}, "date": jour(date.today()),
