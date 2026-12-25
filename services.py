@@ -4,7 +4,6 @@ L'interface (app.py et vues/) appelle ces fonctions et ne parle jamais directeme
 import re
 from datetime import date, datetime, timedelta
 
-import hmac
 import os
 
 from bson import ObjectId
@@ -18,9 +17,10 @@ class ErreurMetier(Exception):
     """Erreur a afficher telle quelle a l'utilisateur."""
 
 
-TYPES_DOCUMENT = ["Ordonnance", "Résultat d'analyse", "Imagerie (radio, IRM, scanner)", "Compte rendu",
-                  "Carnet de suivi", "Fiche de référence"]
-TAILLE_MAX = 5 * 1024 * 1024
+TYPE_PRIVE = "Fiche de référence privée"              # visible par le medecin uniquement
+TYPE_COMPTE_RENDU = "Compte rendu médical"
+TYPES_DOCUMENT = [TYPE_PRIVE, "Carnet de suivi", TYPE_COMPTE_RENDU, "Ordonnance médicale"]
+TAILLE_MAX = 10 * 1024 * 1024
 SIGNATURES = {"pdf": (b"%PDF", "application/pdf"), "png": (b"\x89PNG", "image/png"),
               "jpg": (b"\xff\xd8\xff", "image/jpeg"), "jpeg": (b"\xff\xd8\xff", "image/jpeg")}
 
@@ -31,7 +31,7 @@ def verifier_fichier(nom, contenu):
     if not signature or not contenu.startswith(signature[0]):
         raise ErreurMetier("Fichier refusé : seuls les PDF et les images PNG ou JPG sont acceptés.")
     if len(contenu) > TAILLE_MAX:
-        raise ErreurMetier("Fichier trop gros : 5 Mo au maximum.")
+        raise ErreurMetier("Fichier trop gros : 10 Mo au maximum.")
     return signature[1]
 
 
@@ -144,7 +144,8 @@ class Clinique:
         """Ses documents, plus ceux qui ne viennent d'aucun medecin (deposes par le patient)."""
         return {"$or": [{"metadata.medecin._id": medecin_id}, {"metadata.medecin": None}]}
 
-    def ajouter_document(self, patient_id, medecin_id, type_document, nom, contenu, consultation_id=None):
+    def ajouter_document(self, patient_id, medecin_id, type_document, nom, contenu, consultation_id=None,
+                         rdv_id=None, titre=""):
         if type_document not in TYPES_DOCUMENT:
             raise ErreurMetier("Choisissez le type du document.")
         mime = verifier_fichier(nom, contenu)
@@ -152,7 +153,7 @@ class Clinique:
         medecin = self.base.medecins.find_one({"_id": medecin_id}, {"nom": 1})
         return GridFS(self.base, "documents").put(contenu, filename=nom, metadata={
             "patient_id": patient_id, "type": type_document, "mime": mime, "medecin": medecin,
-            "consultation_id": consultation_id})
+            "consultation_id": consultation_id, "rdv_id": rdv_id, "titre": titre.strip()[:80]})
 
     def documents_patient(self, patient_id, medecin_id, limite=30):
         self._verifier_suivi(patient_id, medecin_id)
@@ -166,11 +167,83 @@ class Clinique:
             raise ErreurMetier("Document introuvable.")
         return GridFS(self.base, "documents").get(document_id).read()
 
-    def changer_mot_de_passe(self, identifiant, ancien, nouveau):
+    def documents_pour_patient(self, patient_id):
+        """Pour l'espace patient : la fiche privee du medecin n'est JAMAIS renvoyee."""
+        return list(self.base["documents.files"].find(
+            {"metadata.patient_id": patient_id, "metadata.type": {"$ne": TYPE_PRIVE}}).sort("uploadDate", -1))
+
+    def remplacer_fichier_compte_rendu(self, patient_id, medecin_id, consultation_id, rdv_id, nom, contenu):
+        """Un compte rendu a un seul fichier joint : le nouveau remplace l'ancien."""
+        anciens = [x["_id"] for x in self.base["documents.files"].find(
+            {"metadata.consultation_id": consultation_id, "metadata.type": TYPE_COMPTE_RENDU,
+             "metadata.medecin._id": medecin_id}, {"_id": 1})]
+        self.ajouter_document(patient_id, medecin_id, TYPE_COMPTE_RENDU, nom, contenu, consultation_id, rdv_id)
+        for ancien in anciens:
+            GridFS(self.base, "documents").delete(ancien)
+
+    # ------------------------------------------------------------------
+    # Espace medecin : tableau de bord, agenda, detail d'un rendez-vous
+    # ------------------------------------------------------------------
+    def chiffres_medecin(self, medecin_id):
+        moi = {"medecin._id": medecin_id}
+        ouverts = {"$in": ["EN_ATTENTE", "CONFIRME"]}
+        return {"jour": self.base.rendez_vous.count_documents({**moi, "date": jour(date.today()), "statut": {"$ne": "ANNULE"}}),
+                "a_venir": self.base.rendez_vous.count_documents({**moi, "statut": ouverts, **self._a_partir_de_maintenant()}),
+                "termines": self.base.rendez_vous.count_documents({**moi, "statut": "TERMINE"})}
+
+    def mes_rdv(self, medecin_id, statut=None, passes=False, page=0, taille=8):
+        """Une page de l'agenda. Renvoie (rendez-vous, total)."""
+        aujourdhui = jour(date.today())
+        filtre = {"medecin._id": medecin_id, "date": {"$lt": aujourdhui} if passes else {"$gte": aujourdhui}}
+        if statut:
+            filtre["statut"] = statut
+        sens = -1 if passes else 1
+        liste = list(self.base.rendez_vous.find(filtre).sort([("date", sens), ("heure", sens)])
+                     .skip(page * taille).limit(taille))
+        return liste, self.base.rendez_vous.count_documents(filtre)
+
+    def rdv_du_medecin(self, rdv_id, medecin_id):
+        """Verifie la propriete du rendez-vous a CHAQUE lecture."""
+        rdv = self.base.rendez_vous.find_one({"_id": rdv_id, "medecin._id": medecin_id})
+        if not rdv:
+            raise ErreurMetier("Ce rendez-vous n'est pas le vôtre.")
+        return rdv
+
+    def consultation_du_rdv(self, rdv):
+        return self.base.consultations.find_one(
+            {"patient_id": rdv["patient"]["_id"], "rdv_id": rdv["_id"], "medecin._id": rdv["medecin"]["_id"]})
+
+    def rdv_a_rediger(self, medecin_id, page=0, taille=10):
+        """Les rendez-vous termines ou commences, avec 'redige' selon l'existence du compte rendu."""
+        filtre = {"medecin._id": medecin_id, "$or": [
+            {"statut": "TERMINE"}, {"statut": "CONFIRME", **self._deja_commence()}]}
+        liste = list(self.base.rendez_vous.find(filtre).sort([("date", -1), ("heure", -1)])
+                     .skip(page * taille).limit(taille))
+        rediges = {x["rdv_id"] for x in self.base.consultations.find(
+            {"patient_id": {"$in": [r["patient"]["_id"] for r in liste]}, "rdv_id": {"$in": [r["_id"] for r in liste]}},
+            {"rdv_id": 1})}
+        for r in liste:
+            r["redige"] = r["_id"] in rediges
+        return liste, self.base.rendez_vous.count_documents(filtre)
+
+    def confirmer_par_medecin(self, rdv_id, medecin_id):
+        r = self.base.rendez_vous.update_one(
+            {"_id": rdv_id, "medecin._id": medecin_id, "statut": "EN_ATTENTE"}, {"$set": {"statut": "CONFIRME"}})
+        if r.modified_count == 0:
+            raise ErreurMetier("Ce rendez-vous n'est plus en attente.")
+
+    def annuler_par_medecin(self, rdv_id, medecin_id):
+        """Seulement un de ses rendez-vous, et pas encore commence. Le creneau est libere."""
+        self.annuler_rdv(rdv_id, {"medecin._id": medecin_id, **self._a_partir_de_maintenant()})
+
+    def changer_telephone_medecin(self, medecin_id, telephone):
+        if len([x for x in telephone if x.isdigit()]) < 9:
+            raise ErreurMetier("Numéro de téléphone invalide.")
+        self.base.medecins.update_one({"_id": medecin_id}, {"$set": {"telephone": telephone.strip()}})
+
+    def changer_mot_de_passe(self, identifiant, nouveau):
+        """Pour l'utilisateur deja connecte : l'ancien mot de passe n'est pas redemande."""
         from vues.login import hacher                 # meme hachage que la page de connexion
-        compte = self.base.comptes.find_one({"_id": identifiant})
-        if not compte or not hmac.compare_digest(hacher(ancien, compte["sel"]), compte["hash"]):
-            raise ErreurMetier("Le mot de passe actuel est incorrect.")
         if len(nouveau) < 8:
             raise ErreurMetier("Le nouveau mot de passe doit avoir au moins 8 caractères.")
         sel = os.urandom(16)
@@ -193,11 +266,11 @@ class Clinique:
     # ------------------------------------------------------------------
     # Autres operations sur les rendez-vous
     # ------------------------------------------------------------------
-    def annuler_rdv(self, rdv_id):
+    def annuler_rdv(self, rdv_id, filtre=None):
         """TRANSACTION : annuler le rendez-vous ET liberer le creneau."""
         def operations(session):
             rdv = self.base.rendez_vous.find_one_and_update(
-                {"_id": rdv_id, "statut": {"$in": ["EN_ATTENTE", "CONFIRME"]}},
+                {"_id": rdv_id, "statut": {"$in": ["EN_ATTENTE", "CONFIRME"]}, **(filtre or {})},
                 {"$set": {"statut": "ANNULE"}}, session=session)
             if not rdv:
                 raise ErreurMetier("Ce rendez-vous ne peut plus être annulé.")
@@ -277,8 +350,8 @@ class Clinique:
 
     def terminer_consultation(self, rdv_id, medecin_id, diagnostic, medicaments, notes, compte_rendu=""):
         """TRANSACTION : passer le rendez-vous a TERMINE ET creer la consultation."""
-        if not diagnostic.strip():
-            raise ErreurMetier("Le diagnostic est obligatoire.")
+        if not (compte_rendu.strip() or diagnostic.strip()):
+            raise ErreurMetier("Le contenu du compte rendu est obligatoire.")
 
         consultation_id = ObjectId()
 
@@ -302,8 +375,8 @@ class Clinique:
     def modifier_consultation(self, consultation, medecin_id, diagnostic, medicaments, notes, compte_rendu=None):
         """Corriger une consultation. L'ancienne version est gardee dans le tableau 'modifications'.
         Un seul document est modifie : l'operation est atomique, pas besoin de transaction."""
-        if not diagnostic.strip():
-            raise ErreurMetier("Le diagnostic est obligatoire.")
+        if not ((compte_rendu or "").strip() or diagnostic.strip()):
+            raise ErreurMetier("Le contenu du compte rendu est obligatoire.")
         anciennes = {k: consultation[k] for k in ("diagnostic", "medicaments", "notes")}
         nouvelles = {"diagnostic": diagnostic.strip(), "medicaments": medicaments, "notes": notes.strip()}
         filtre = dict(anciennes)
