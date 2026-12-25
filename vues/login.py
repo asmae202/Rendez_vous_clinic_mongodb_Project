@@ -3,6 +3,7 @@ import hashlib
 import hmac
 import os
 import re
+from datetime import datetime
 
 import streamlit as st
 from pymongo.errors import DuplicateKeyError
@@ -63,7 +64,7 @@ def page(c):
                                 icon=":material/lock:")
             if st.form_submit_button("Se connecter", type="primary", width="stretch"):
                 compte = c.base.comptes.find_one({"_id": identifiant})
-                if compte and hmac.compare_digest(hacher(mdp, compte["sel"]), compte["hash"]):
+                if compte and compte.get("actif", True) and hmac.compare_digest(hacher(mdp, compte["sel"]), compte["hash"]):
                     _entrer(identifiant, compte.get("role", "Patient"))
                 st.error("Identifiant ou mot de passe incorrect.")
         with st.expander("Première visite ? Activer mon compte"), st.form("inscription"):
@@ -80,8 +81,9 @@ def page(c):
                     sel = os.urandom(16)
                     try:
                         c.base.comptes.insert_one({"_id": numero, "role": "Patient", "sel": sel,
-                                                   "hash": hacher(nouveau, sel)})
+                                                   "hash": hacher(nouveau, sel), "date_ajout": datetime.now()})
                     except DuplicateKeyError:
                         st.error("Ce compte existe déjà. Utilisez « Se connecter ».")
                     else:
+                        c.journaliser(f"Compte patient activé : {p['nom']}", "person")
                         _entrer(numero, "Patient")

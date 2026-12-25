@@ -22,10 +22,12 @@ MENUS = {
     "Patients": secretaire.patients
 },
     "Médecin": {"Agenda du jour": medecin.agenda, "Dossier patient": medecin.dossier},
-    "Admin": {"Dashboard": admin.dashboard, "Médecins": admin.medecins, "Rapports": admin.rapports,
-              "Base de données": admin.base_de_donnees},
+    "Admin": {"Dashboard": admin.dashboard, "Patients": admin.patients, "Médecins": admin.medecins,
+              "Rendez-vous": admin.rendez_vous, "Consultations": admin.consultations,
+              "Utilisateurs": admin.utilisateurs, "Rapports": admin.rapports},
 }
-PAGES_CACHEES = {"Patient": {"Réservation": patient.reservation, "Confirmation": patient.confirmation}}
+PAGES_CACHEES = {"Patient": {"Réservation": patient.reservation, "Confirmation": patient.confirmation},
+                 "Admin": {"Base de données": admin.base_de_donnees, "Activités": admin.activites}}
 
 
 @st.cache_resource
@@ -50,7 +52,8 @@ st.html(ui.CSS)
 role = st.session_state.get("role")
 st.session_state.setdefault("page", "")
 st.session_state.setdefault("patient_id", "P00001")
-navigation(role)
+if role != "Admin":                 # l'admin a sa propre barre (avec notifications)
+    navigation(role)
 if "message" in st.session_state:
     st.toast(st.session_state.pop("message"), icon=":material/check_circle:")
 
@@ -63,6 +66,8 @@ try:
     else:
         if role == "Patient":
             st.session_state.patient_id = st.session_state.compte_id
+        if role == "Admin":
+            admin.barre(c, list(MENUS[role]))
         pages = {**MENUS[role], **PAGES_CACHEES.get(role, {})}
         pages.get(st.session_state.page, next(iter(pages.values())))(c)
 except ErreurMetier as err:

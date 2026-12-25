@@ -1,5 +1,6 @@
 """Cree ou remplace un compte du personnel : M01, secretaire ou admin."""
 import os
+from datetime import datetime
 from getpass import getpass
 
 from services import Clinique
@@ -21,5 +22,7 @@ while True:
         print("8 caractères minimum.")
         continue
     sel = os.urandom(16)
-    c.base.comptes.replace_one({"_id": identifiant}, {"role": role, "sel": sel, "hash": hacher(mdp, sel)}, upsert=True)
+    c.base.comptes.replace_one({"_id": identifiant}, {"role": role, "sel": sel, "hash": hacher(mdp, sel),
+                                                "date_ajout": datetime.now()}, upsert=True)
+    c.journaliser(f"Compte créé : {identifiant} ({role})", "manage_accounts")
     print("Compte créé :", identifiant, "->", role)
