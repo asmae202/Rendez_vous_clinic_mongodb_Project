@@ -11,7 +11,7 @@ import ui
 
 PREMIERE_PAGE = {
     "Patient": "Accueil",
-    "Médecin": "Agenda du jour",
+    "Médecin": "Tableau de bord",
     "Secrétaire": "Dashboard",
     "Admin": "Dashboard"
 }
