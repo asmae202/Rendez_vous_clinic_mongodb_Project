@@ -6,15 +6,16 @@ from pymongo.errors import OperationFailure, PyMongoError, WriteError
 
 import ui
 from services import Clinique, ErreurMetier
-from vues import admin, login, medecin, patient, secretaire
+from vues import admin, login, medecin, patient, secretaire, patient_pages
 
 st.set_page_config(page_title="CliniqueFlow", page_icon=":material/ecg_heart:", layout="wide",
                    initial_sidebar_state="collapsed")
 
 # role : {page du menu : fonction qui l'affiche}
 MENUS = {
-    "Patient": {"Accueil": patient.accueil, "Médecins": patient.medecins, "Spécialités": patient.specialites,
-                "Mes rendez-vous": patient.mes_rendez_vous, "Mon historique": patient.historique},
+    "Patient": {"Accueil": patient_pages.accueil, "Spécialités": patient_pages.specialites,
+                "Mes rendez-vous": patient.mes_rendez_vous, "Mon historique": patient.historique,
+                "Profil": patient_pages.profil},
   "Secrétaire": {
     "Dashboard": secretaire.dashboard,
     "Demandes": secretaire.demandes,
@@ -28,7 +29,7 @@ MENUS = {
     "Admin": {"Dashboard": admin.dashboard, "Médecins": admin.medecins, "Rapports": admin.rapports,
               "Base de données": admin.base_de_donnees},
 }
-PAGES_CACHEES = {"Patient": {"Réservation": patient.reservation, "Confirmation": patient.confirmation}}
+PAGES_CACHEES = {"Patient": {"Médecins": patient.medecins, "Réservation": patient.reservation, "Confirmation": patient.confirmation}}
 
 
 @st.cache_resource
