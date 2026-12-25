@@ -102,19 +102,36 @@ def confirmation(c):
             ui.aller("Mes rendez-vous")
 
 
+def _badge_priorite(r):
+    if r.get("priorite") == "URGENTE":
+        return (
+            '<span style="display:inline-block;margin-left:6px;padding:3px 10px;'
+            'border-radius:999px;background:#fee2e2;color:#b91c1c;'
+            'font-size:0.78rem;font-weight:700;">Urgente</span>'
+        )
+    return ""
+
+
 def mes_rendez_vous(c):
     ui.hero("Mes rendez-vous", "Retrouvez et gérez vos rendez-vous.", "reservation")
     _identite(c)
+    filtre_statut = st.selectbox(
+        "Filtrer par statut",
+        ["Tous", "EN_ATTENTE", "CONFIRME", "TERMINE", "ABSENT", "ANNULE"],
+        key="filtre_statut_patient",
+    )
     with st.container(key="carte_avenir"):
-        ui.titre("À venir")
         a_venir = c.rdv_du_patient(st.session_state.patient_id)
+        if filtre_statut != "Tous":
+            a_venir = [r for r in a_venir if r.get("statut") == filtre_statut]
+        ui.titre(f"À venir ({len(a_venir)})")
         if not a_venir:
             st.info("Aucun rendez-vous à venir.")
         for r in a_venir:
-            x, y, z, w = st.columns([2.2, 2, 1, 1], vertical_alignment="center")
+            x, y, z, w = st.columns([2.2, 2, 1.3, 1], vertical_alignment="center")
             x.html(ui.personne(r["medecin"]["nom"], r["medecin"]["specialite"]))
             y.html(f"<b>{ui.date_fr(r['date'])}</b><br>à {r['heure']}")
-            z.html(ui.badge(r["statut"]))
+            z.html(ui.badge(r["statut"]) + _badge_priorite(r))
             with w.popover("Annuler", width="stretch"):
                 st.write("Annuler ce rendez-vous ? Le créneau sera libéré.")
                 if st.button("Oui, annuler", key=f"ann_{r['_id']}", type="primary"):
@@ -122,12 +139,14 @@ def mes_rendez_vous(c):
                     ui.message("Rendez-vous annulé, créneau libéré")
                     st.rerun()
     with st.container(key="carte_passes"):
-        ui.titre("Passés")
         passes = c.rdv_du_patient(st.session_state.patient_id, a_venir=False, limite=10)
+        if filtre_statut != "Tous":
+            passes = [r for r in passes if r.get("statut") == filtre_statut]
+        ui.titre(f"Passés ({len(passes)})")
         if passes:
             ui.tableau(["Médecin", "Date", "Heure", "Statut"], [[
                 ui.personne(r["medecin"]["nom"], r["medecin"]["specialite"], 36), ui.date_fr(r["date"], True), r["heure"],
-                ui.badge(r["statut"])] for r in passes])
+                ui.badge(r["statut"]) + _badge_priorite(r)] for r in passes])
         else:
             st.info("Aucun rendez-vous passé.")
 
