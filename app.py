@@ -21,7 +21,9 @@ MENUS = {
     "Nouveau rendez-vous": secretaire.nouveau_rdv,
     "Patients": secretaire.patients
 },
-    "Médecin": {"Agenda du jour": medecin.agenda, "Dossier patient": medecin.dossier},
+    "Médecin": {"Tableau de bord": medecin.tableau_de_bord, "Mon agenda": medecin.agenda,
+                "Comptes rendus": medecin.comptes_rendus, "Dossiers patients": medecin.dossiers,
+                "Profil": medecin.profil},
     "Admin": {"Dashboard": admin.dashboard, "Médecins": admin.medecins, "Rapports": admin.rapports,
               "Base de données": admin.base_de_donnees},
 }

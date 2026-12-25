@@ -1,4 +1,5 @@
 [server]
+maxUploadSize = 10
 enableStaticServing = true
 
 [browser]
