@@ -60,6 +60,8 @@ class Clinique:
         """A2. TRANSACTION : reserver le creneau ET creer le rendez-vous. Tout reussit ou rien.
         panne=True simule un arret entre les deux ecritures (essai d'annulation de l'E5).
         """
+        if priorite not in ("NORMALE", "URGENTE"):
+            raise ErreurMetier("Priorité invalide.")
         if datetime.strptime(f"{d} {heure}", "%Y-%m-%d %H:%M") < datetime.now():
             raise ErreurMetier("Ce créneau est déjà passé.")
         patient = self.base.patients.find_one({"_id": patient_id}, {"nom": 1})
@@ -100,7 +102,7 @@ class Clinique:
         Le $lookup sert seulement a ajouter ses allergies et son telephone."""
         return list(self.base.rendez_vous.aggregate([
             {"$match": {"medecin._id": medecin_id, "date": jour(d),
-                        **({} if avec_annules else {"statut": {"$ne": "ANNULE"}})}},
+                        **({} if avec_annules else {"statut": {"$nin": ["ANNULE", "REJETE"]}})}},
             {"$sort": {"heure": 1}},
             {"$lookup": {"from": "patients", "localField": "patient._id", "foreignField": "_id", "as": "fiche"}},
             {"$unwind": "$fiche"},
@@ -117,9 +119,9 @@ class Clinique:
         return list(self.base.consultations.find(filtre).sort("date", -1).limit(limite))
 
     def mes_patients(self, medecin_id):
-        """Les patients qui ont un rendez-vous (non annule) avec ce medecin."""
+        """Les patients qui ont un rendez-vous non annulé et non rejeté avec ce médecin."""
         return list(self.base.rendez_vous.aggregate([
-            {"$match": {"medecin._id": medecin_id, "statut": {"$ne": "ANNULE"}}},
+            {"$match": {"medecin._id": medecin_id, "statut": {"$nin": ["ANNULE", "REJETE"]}}},
             {"$group": {"_id": "$patient._id", "nom": {"$first": "$patient.nom"}}},
             {"$sort": {"nom": 1}}]))
 
@@ -134,7 +136,7 @@ class Clinique:
     def _verifier_suivi(self, patient_id, medecin_id):
         """Un medecin n'accede qu'aux documents de ses propres patients."""
         if not self.base.rendez_vous.find_one(
-                {"patient._id": patient_id, "medecin._id": medecin_id, "statut": {"$ne": "ANNULE"}}, {"_id": 1}):
+                {"patient._id": patient_id, "medecin._id": medecin_id, "statut": {"$nin": ["ANNULE", "REJETE"]}}, {"_id": 1}):
             raise ErreurMetier("Ce patient n'est pas suivi par vous.")
 
     @staticmethod
@@ -205,6 +207,36 @@ class Clinique:
         with self.client.start_session() as session:
             session.with_transaction(operations)
 
+    def rejeter_rdv(self, rdv_id, motif_rejet):
+        """Rejette une demande en attente et libère son créneau dans une transaction."""
+        motif_rejet = (motif_rejet or "").strip()
+        if not motif_rejet:
+            raise ErreurMetier("Le motif du rejet est obligatoire.")
+        if len(motif_rejet) > 500:
+            raise ErreurMetier("Le motif du rejet ne doit pas dépasser 500 caractères.")
+
+        def operations(session):
+            rdv = self.base.rendez_vous.find_one_and_update(
+                {"_id": rdv_id, "statut": "EN_ATTENTE",
+                 **self._a_partir_de_maintenant()},
+                {"$set": {"statut": "REJETE", "motif_rejet": motif_rejet}},
+                session=session,
+            )
+            if not rdv:
+                raise ErreurMetier("Cette demande a déjà été traitée ou son créneau est passé.")
+
+            resultat = self.base.agendas.update_one(
+                {"_id": f"{rdv['medecin']['_id']}_{rdv['date'].date().isoformat()}",
+                 "creneaux": {"$elemMatch": {"heure": rdv["heure"], "libre": False}}},
+                {"$set": {"creneaux.$.libre": True}},
+                session=session,
+            )
+            if resultat.modified_count != 1:
+                raise ErreurMetier("Impossible de libérer le créneau associé à cette demande.")
+
+        with self.client.start_session() as session:
+            session.with_transaction(operations)
+
     def confirmer_rdv(self, rdv_id):
         r = self.base.rendez_vous.update_one({"_id": rdv_id, "statut": "EN_ATTENTE"}, {"$set": {"statut": "CONFIRME"}})
         if r.modified_count == 0:
@@ -216,6 +248,24 @@ class Clinique:
         aujourdhui = jour(date.today())
         return {"$or": [{"date": {"$lt": aujourdhui}},
                         {"date": aujourdhui, "heure": {"$lte": datetime.now().strftime("%H:%M")}}]}
+
+    def marquer_absent_secretaire(self, rdv_id):
+        """Marque absent un RDV confirmé après la fin du créneau (30 minutes)."""
+        limite = datetime.now() - timedelta(minutes=30)
+        jour_limite = jour(limite.date())
+        resultat = self.base.rendez_vous.update_one(
+            {
+                "_id": rdv_id,
+                "statut": "CONFIRME",
+                "$or": [
+                    {"date": {"$lt": jour_limite}},
+                    {"date": jour_limite, "heure": {"$lte": limite.strftime("%H:%M")}},
+                ],
+            },
+            {"$set": {"statut": "ABSENT"}},
+        )
+        if resultat.modified_count == 0:
+            raise ErreurMetier("Impossible de marquer ce patient comme absent : créneau non terminé ou rendez-vous déjà traité.")
 
     def marquer_absent(self, rdv_id, medecin_id):
         r = self.base.rendez_vous.update_one(
@@ -272,13 +322,29 @@ class Clinique:
             raise ErreurMetier("Cette consultation a changé ou n'est pas la vôtre. Rechargez la page.")
 
 
-    def rdv_du_patient(self, patient_id, a_venir=True, limite=20):
+    def rdv_du_patient(self, patient_id, a_venir=True, limite=20, statut=None):
+        """Sépare les RDV actifs du patient et les RDV passés ou déjà traités."""
         filtre = {"patient._id": patient_id}
-        filtre["date"] = {"$gte": jour(date.today())} if a_venir else {"$lt": jour(date.today())}
+        aujourd_hui = jour(date.today())
         if a_venir:
-            filtre["statut"] = {"$in": ["EN_ATTENTE", "CONFIRME"]}
+            actifs = ("EN_ATTENTE", "CONFIRME")
+            if statut is not None and statut not in actifs:
+                return []
+            filtre["date"] = {"$gte": aujourd_hui}
+            filtre["statut"] = statut if statut is not None else {"$in": list(actifs)}
+        else:
+            # Les refus et annulations sont visibles même si leur date est future.
+            filtre["$or"] = [
+                {"date": {"$lt": aujourd_hui}},
+                {"statut": {"$in": ["TERMINE", "ABSENT", "ANNULE", "REJETE"]}},
+            ]
+            if statut is not None:
+                filtre["statut"] = statut
+
         sens = 1 if a_venir else -1
-        return list(self.base.rendez_vous.find(filtre).sort([("date", sens), ("heure", sens)]).limit(limite))
+        return list(self.base.rendez_vous.find(filtre).sort([
+            ("date", sens), ("heure", sens), ("_id", sens),
+        ]).limit(limite))
 
     def rdv_semaine(self, medecin_id, lundi: date, statuts):
         return list(self.base.rendez_vous.find({
@@ -298,7 +364,62 @@ class Clinique:
 
     def nb_en_attente(self):
         return self.base.rendez_vous.count_documents({"statut": "EN_ATTENTE", **self._a_partir_de_maintenant()})
+    def chercher_demandes(self, texte="", specialite=None,
+                          medecin_id=None, d=None,
+                          page=0, taille=8):
 
+        filtre = {
+            "statut": "EN_ATTENTE",
+            **self._a_partir_de_maintenant()
+        }
+
+        if specialite:
+            filtre["medecin.specialite"] = specialite
+
+        if medecin_id:
+            filtre["medecin._id"] = medecin_id
+
+        if d:
+            filtre["date"] = jour(d)
+
+        texte = texte.strip()
+
+        if texte:
+            motif = {
+                "$regex": re.escape(texte),
+                "$options": "i"
+            }
+
+            filtre["$and"] = [
+                {
+                    "$or": [
+                        {"patient.nom": motif},
+                        {"patient._id": motif},
+                        {"_id": motif}
+                    ]
+                }
+            ]
+
+        total = self.base.rendez_vous.count_documents(
+            filtre
+        )
+
+        # Trier toutes les demandes avant la pagination.
+        # Les demandes sans champ priorite ont le même rang que NORMALE.
+        pipeline = [
+            {"$match": filtre},
+            {"$addFields": {
+                "_rang_priorite": {"$cond": [
+                    {"$eq": ["$priorite", "URGENTE"]}, 0, 1
+                ]}
+            }},
+            {"$sort": {"_rang_priorite": 1, "date": 1, "heure": 1, "_id": 1}},
+            {"$skip": page * taille},
+            {"$limit": taille},
+            {"$project": {"_rang_priorite": 0}},
+        ]
+
+        return list(self.base.rendez_vous.aggregate(pipeline)), total
     def rdv_du_jour(self, limite=5):
         return list(self.base.rendez_vous.find({
             "statut": {"$in": ["CONFIRME", "EN_ATTENTE"]}, "date": jour(date.today()),
@@ -361,13 +482,60 @@ class Clinique:
                                        "allergies": allergies})
         return id_
 
+    def modifier_patient(self, patient_id, *, nom, telephone, ville, email, naissance):
+        """Modifie la fiche administrative et synchronise le nom dans les RDV."""
+        nom, telephone = nom.strip(), telephone.strip()
+        ville, email = ville.strip(), email.strip()
+
+        if not nom or not telephone:
+            raise ErreurMetier("Le nom et le téléphone sont obligatoires.")
+        if not re.fullmatch(r"\+?[0-9 ().-]+", telephone):
+            raise ErreurMetier("Le numéro de téléphone n'est pas valide.")
+        nb_chiffres = sum(ch.isdigit() for ch in telephone)
+        if not 7 <= nb_chiffres <= 15:
+            raise ErreurMetier("Le téléphone doit contenir entre 7 et 15 chiffres.")
+        if email and not re.fullmatch(r"[^\s@]+@[^\s@.]+(?:\.[^\s@.]+)+", email):
+            raise ErreurMetier("L'adresse email n'est pas valide.")
+        if isinstance(naissance, datetime):
+            naissance = naissance.date()
+        if not isinstance(naissance, date) or naissance > date.today():
+            raise ErreurMetier("Veuillez saisir une date de naissance valide.")
+
+        modifications = {
+            "nom": nom,
+            "telephone": telephone,
+            "ville": ville,
+            "email": email,
+            "date_naissance": jour(naissance),
+        }
+
+        def operations(session):
+            patient = self.base.patients.find_one({"_id": patient_id}, session=session)
+            if not patient:
+                raise ErreurMetier("Patient introuvable.")
+
+            self.base.patients.update_one(
+                {"_id": patient_id}, {"$set": modifications}, session=session
+            )
+
+            # Le modèle contient une référence étendue {_id, nom} dans chaque RDV.
+            # Synchroniser les noms existants sans changer les statuts ou les créneaux.
+            if patient.get("nom") != nom:
+                self.base.rendez_vous.update_many(
+                    {"patient._id": patient_id, "patient.nom": {"$ne": nom}},
+                    {"$set": {"patient.nom": nom}}, session=session
+                )
+
+        with self.client.start_session() as session:
+            session.with_transaction(operations)
+
     # ------------------------------------------------------------------
     # Statistiques (agregations)
     # ------------------------------------------------------------------
     def totaux(self):
         return {"patients": self.base.patients.estimated_document_count(),
                 "medecins": self.base.medecins.count_documents({"actif": True}),
-                "rdv_jour": self.base.rendez_vous.count_documents({"date": jour(date.today()), "statut": {"$ne": "ANNULE"}}),
+                "rdv_jour": self.base.rendez_vous.count_documents({"date": jour(date.today()), "statut": {"$nin": ["ANNULE", "REJETE"]}}),
                 "consultations": self.base.consultations.estimated_document_count()}
 
     def absences_par_medecin(self):

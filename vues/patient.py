@@ -1,5 +1,6 @@
 """Interface PATIENT : trouver un medecin, reserver (A1, A2), consulter son historique (A4)."""
 from datetime import date
+from html import escape as e
 
 import streamlit as st
 
@@ -112,18 +113,31 @@ def _badge_priorite(r):
     return ""
 
 
+def _statut_et_motif(r):
+    contenu = ui.badge(r["statut"]) + _badge_priorite(r)
+    if r["statut"] == "REJETE":
+        motif = e(str(r.get("motif_rejet") or "Non précisé"))
+        contenu += (
+            '<div style="color:#56617a;font-size:.85rem;line-height:1.4;'
+            'margin-top:4px;white-space:normal;overflow-wrap:anywhere;">'
+            f'<b>Motif du rejet :</b> {motif}</div>'
+        )
+    return contenu
+
+
 def mes_rendez_vous(c):
     ui.hero("Mes rendez-vous", "Retrouvez et gérez vos rendez-vous.", "reservation")
     _identite(c)
     filtre_statut = st.selectbox(
         "Filtrer par statut",
-        ["Tous", "EN_ATTENTE", "CONFIRME", "TERMINE", "ABSENT", "ANNULE"],
+        ["Tous", "EN_ATTENTE", "CONFIRME", "TERMINE", "ABSENT", "ANNULE", "REJETE"],
         key="filtre_statut_patient",
+        format_func=lambda s: ui.STATUTS.get(s, (s, ""))[0],
     )
+    statut = None if filtre_statut == "Tous" else filtre_statut
+
     with st.container(key="carte_avenir"):
-        a_venir = c.rdv_du_patient(st.session_state.patient_id)
-        if filtre_statut != "Tous":
-            a_venir = [r for r in a_venir if r.get("statut") == filtre_statut]
+        a_venir = c.rdv_du_patient(st.session_state.patient_id, statut=statut)
         ui.titre(f"À venir ({len(a_venir)})")
         if not a_venir:
             st.info("Aucun rendez-vous à venir.")
@@ -139,16 +153,15 @@ def mes_rendez_vous(c):
                     ui.message("Rendez-vous annulé, créneau libéré")
                     st.rerun()
     with st.container(key="carte_passes"):
-        passes = c.rdv_du_patient(st.session_state.patient_id, a_venir=False, limite=10)
-        if filtre_statut != "Tous":
-            passes = [r for r in passes if r.get("statut") == filtre_statut]
-        ui.titre(f"Passés ({len(passes)})")
+        passes = c.rdv_du_patient(st.session_state.patient_id, a_venir=False, limite=10, statut=statut)
+        ui.titre(f"Passés et traités ({len(passes)})")
         if passes:
             ui.tableau(["Médecin", "Date", "Heure", "Statut"], [[
-                ui.personne(r["medecin"]["nom"], r["medecin"]["specialite"], 36), ui.date_fr(r["date"], True), r["heure"],
-                ui.badge(r["statut"]) + _badge_priorite(r)] for r in passes])
+                ui.personne(r["medecin"]["nom"], r["medecin"]["specialite"], 36),
+                ui.date_fr(r["date"], True), r["heure"], _statut_et_motif(r)
+            ] for r in passes])
         else:
-            st.info("Aucun rendez-vous passé.")
+            st.info("Aucun rendez-vous passé ou traité.")
 
 
 def historique(c):

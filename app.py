@@ -15,8 +15,9 @@ st.set_page_config(page_title="CliniqueFlow", page_icon=":material/ecg_heart:", 
 MENUS = {
     "Patient": {"Accueil": patient.accueil, "Médecins": patient.medecins, "Spécialités": patient.specialites,
                 "Mes rendez-vous": patient.mes_rendez_vous, "Mon historique": patient.historique},
-   "Secrétaire": {
+  "Secrétaire": {
     "Dashboard": secretaire.dashboard,
+    "Demandes": secretaire.demandes,
     "Planning": secretaire.planning,
     "Nouveau rendez-vous": secretaire.nouveau_rdv,
     "Patients": secretaire.patients
