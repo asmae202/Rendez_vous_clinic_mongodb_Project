@@ -70,6 +70,7 @@ def reservation(c):
     with gauche, st.container(key="carte_reservation"):
         d, heure = choisir_creneau(c, m["_id"], "patient")
         motif = st.text_area("3. Motif de la consultation", max_chars=200, placeholder="Ex. : contrôle, douleur...")
+        priorite = st.radio("4. Priorité", ["NORMALE", "URGENTE"], format_func=str.capitalize, horizontal=True)
     zone_etapes.html('<div class="cf-e"><span class="ok"><i>1</i>Choix du médecin</span><hr>'
                      f'<span class="{"ok" if heure else ""}"><i>2</i>Date et créneau</span><hr><span><i>3</i>Confirmation</span></div>')
     with droite, st.container(key="carte_resume"):
@@ -78,7 +79,7 @@ def reservation(c):
         ui.details([("Patient", c.patient(st.session_state.patient_id)["nom"]), ("Date", ui.date_fr(d)),
                     ("Heure", heure or "À choisir")])
         if st.button("Confirmer la réservation", type="primary", icon=":material/check:", width="stretch", disabled=not heure):
-            rdv = c.prendre_rdv(st.session_state.patient_id, m["_id"], d, heure, motif, statut="EN_ATTENTE")
+            rdv = c.prendre_rdv(st.session_state.patient_id, m["_id"], d, heure, motif, statut="EN_ATTENTE", priorite=priorite)
             ui.aller("Confirmation", dernier_rdv=rdv)
         if st.button("Retour", icon=":material/arrow_back:", width="stretch"):
             ui.aller("Médecins")
@@ -96,7 +97,7 @@ def confirmation(c):
                 '<div style="color:#56617a">Votre créneau est réservé. Le secrétariat doit encore confirmer le rendez-vous.</div></div>')
         st.html(ui.personne(rdv["medecin"]["nom"], rdv["medecin"]["specialite"], 52))
         ui.details([("Numéro", rdv["_id"]), ("Date", ui.date_fr(rdv["date"])), ("Heure", rdv["heure"]),
-                    ("Motif", rdv["motif"] or "Non précisé")])
+                    ("Motif", rdv["motif"] or "Non précisé"), ("Priorité", rdv.get("priorite", "NORMALE").capitalize())])
         if st.button("Voir mes rendez-vous", type="primary", width="stretch", icon=":material/calendar_month:"):
             ui.aller("Mes rendez-vous")
 

@@ -56,7 +56,7 @@ class Clinique:
             libres = [h for h in libres if h > maintenant]
         return libres
 
-    def prendre_rdv(self, patient_id, medecin_id, d: date, heure, motif="", statut="CONFIRME", panne=False):
+    def prendre_rdv(self, patient_id, medecin_id, d: date, heure, motif="", statut="CONFIRME", panne=False, priorite="NORMALE"):
         """A2. TRANSACTION : reserver le creneau ET creer le rendez-vous. Tout reussit ou rien.
         panne=True simule un arret entre les deux ecritures (essai d'annulation de l'E5).
         """
@@ -75,6 +75,7 @@ class Clinique:
             "heure": heure,
             "motif": motif.strip()[:200],
             "statut": statut,
+            "priorite": priorite,
         }
 
         def operations(session):

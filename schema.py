@@ -35,6 +35,7 @@ VALIDATEUR_RDV = {
             "heure": {"bsonType": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"},
             "statut": {"enum": STATUTS},
             "motif": {"bsonType": "string", "maxLength": 200},
+            "priorite": {"enum": ["NORMALE", "URGENTE"]},
         },
     }
 }
