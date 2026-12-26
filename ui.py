@@ -7,8 +7,14 @@ import streamlit as st
 MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
         "novembre", "décembre"]
 JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
-STATUTS = {"CONFIRME": ("Confirmé", "vert"), "EN_ATTENTE": ("En attente", "jaune"), "TERMINE": ("Terminé", "bleu"),
-           "ABSENT": ("Absent", "gris"), "ANNULE": ("Annulé", "rouge")}
+STATUTS = {
+    "CONFIRME": ("Confirmé", "vert"),
+    "EN_ATTENTE": ("En attente", "jaune"),
+    "TERMINE": ("Terminé", "bleu"),
+    "ABSENT": ("Absent", "gris"),
+    "ANNULE": ("Annulé", "rouge"),
+    "REJETE": ("Rejeté", "rouge")
+}
 
 
 def image_svg(contenu, vue, largeur, hauteur):

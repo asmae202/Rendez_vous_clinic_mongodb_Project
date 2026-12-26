@@ -1,5 +1,6 @@
 """Interface PATIENT : trouver un medecin, reserver (A1, A2), consulter son historique (A4)."""
 from datetime import date
+from html import escape as e
 
 import streamlit as st
 
@@ -70,6 +71,7 @@ def reservation(c):
     with gauche, st.container(key="carte_reservation"):
         d, heure = choisir_creneau(c, m["_id"], "patient")
         motif = st.text_area("3. Motif de la consultation", max_chars=200, placeholder="Ex. : contrôle, douleur...")
+        priorite = st.radio("4. Priorité", ["NORMALE", "URGENTE"], format_func=str.capitalize, horizontal=True)
     zone_etapes.html('<div class="cf-e"><span class="ok"><i>1</i>Choix du médecin</span><hr>'
                      f'<span class="{"ok" if heure else ""}"><i>2</i>Date et créneau</span><hr><span><i>3</i>Confirmation</span></div>')
     with droite, st.container(key="carte_resume"):
@@ -78,7 +80,7 @@ def reservation(c):
         ui.details([("Patient", c.patient(st.session_state.patient_id)["nom"]), ("Date", ui.date_fr(d)),
                     ("Heure", heure or "À choisir")])
         if st.button("Confirmer la réservation", type="primary", icon=":material/check:", width="stretch", disabled=not heure):
-            rdv = c.prendre_rdv(st.session_state.patient_id, m["_id"], d, heure, motif, statut="EN_ATTENTE")
+            rdv = c.prendre_rdv(st.session_state.patient_id, m["_id"], d, heure, motif, statut="EN_ATTENTE", priorite=priorite)
             ui.aller("Confirmation", dernier_rdv=rdv)
         if st.button("Retour", icon=":material/arrow_back:", width="stretch"):
             ui.aller("Médecins")
@@ -96,24 +98,54 @@ def confirmation(c):
                 '<div style="color:#56617a">Votre créneau est réservé. Le secrétariat doit encore confirmer le rendez-vous.</div></div>')
         st.html(ui.personne(rdv["medecin"]["nom"], rdv["medecin"]["specialite"], 52))
         ui.details([("Numéro", rdv["_id"]), ("Date", ui.date_fr(rdv["date"])), ("Heure", rdv["heure"]),
-                    ("Motif", rdv["motif"] or "Non précisé")])
+                    ("Motif", rdv["motif"] or "Non précisé"), ("Priorité", rdv.get("priorite", "NORMALE").capitalize())])
         if st.button("Voir mes rendez-vous", type="primary", width="stretch", icon=":material/calendar_month:"):
             ui.aller("Mes rendez-vous")
+
+
+def _badge_priorite(r):
+    if r.get("priorite") == "URGENTE":
+        return (
+            '<span style="display:inline-block;margin-left:6px;padding:3px 10px;'
+            'border-radius:999px;background:#fee2e2;color:#b91c1c;'
+            'font-size:0.78rem;font-weight:700;">Urgente</span>'
+        )
+    return ""
+
+
+def _statut_et_motif(r):
+    contenu = ui.badge(r["statut"]) + _badge_priorite(r)
+    if r["statut"] == "REJETE":
+        motif = e(str(r.get("motif_rejet") or "Non précisé"))
+        contenu += (
+            '<div style="color:#56617a;font-size:.85rem;line-height:1.4;'
+            'margin-top:4px;white-space:normal;overflow-wrap:anywhere;">'
+            f'<b>Motif du rejet :</b> {motif}</div>'
+        )
+    return contenu
 
 
 def mes_rendez_vous(c):
     ui.hero("Mes rendez-vous", "Retrouvez et gérez vos rendez-vous.", "reservation")
     _identite(c)
+    filtre_statut = st.selectbox(
+        "Filtrer par statut",
+        ["Tous", "EN_ATTENTE", "CONFIRME", "TERMINE", "ABSENT", "ANNULE", "REJETE"],
+        key="filtre_statut_patient",
+        format_func=lambda s: ui.STATUTS.get(s, (s, ""))[0],
+    )
+    statut = None if filtre_statut == "Tous" else filtre_statut
+
     with st.container(key="carte_avenir"):
-        ui.titre("À venir")
-        a_venir = c.rdv_du_patient(st.session_state.patient_id)
+        a_venir = c.rdv_du_patient(st.session_state.patient_id, statut=statut)
+        ui.titre(f"À venir ({len(a_venir)})")
         if not a_venir:
             st.info("Aucun rendez-vous à venir.")
         for r in a_venir:
-            x, y, z, w = st.columns([2.2, 2, 1, 1], vertical_alignment="center")
+            x, y, z, w = st.columns([2.2, 2, 1.3, 1], vertical_alignment="center")
             x.html(ui.personne(r["medecin"]["nom"], r["medecin"]["specialite"]))
             y.html(f"<b>{ui.date_fr(r['date'])}</b><br>à {r['heure']}")
-            z.html(ui.badge(r["statut"]))
+            z.html(ui.badge(r["statut"]) + _badge_priorite(r))
             with w.popover("Annuler", width="stretch"):
                 st.write("Annuler ce rendez-vous ? Le créneau sera libéré.")
                 if st.button("Oui, annuler", key=f"ann_{r['_id']}", type="primary"):
@@ -121,14 +153,15 @@ def mes_rendez_vous(c):
                     ui.message("Rendez-vous annulé, créneau libéré")
                     st.rerun()
     with st.container(key="carte_passes"):
-        ui.titre("Passés")
-        passes = c.rdv_du_patient(st.session_state.patient_id, a_venir=False, limite=10)
+        passes = c.rdv_du_patient(st.session_state.patient_id, a_venir=False, limite=10, statut=statut)
+        ui.titre(f"Passés et traités ({len(passes)})")
         if passes:
             ui.tableau(["Médecin", "Date", "Heure", "Statut"], [[
-                ui.personne(r["medecin"]["nom"], r["medecin"]["specialite"], 36), ui.date_fr(r["date"], True), r["heure"],
-                ui.badge(r["statut"])] for r in passes])
+                ui.personne(r["medecin"]["nom"], r["medecin"]["specialite"], 36),
+                ui.date_fr(r["date"], True), r["heure"], _statut_et_motif(r)
+            ] for r in passes])
         else:
-            st.info("Aucun rendez-vous passé.")
+            st.info("Aucun rendez-vous passé ou traité.")
 
 
 def historique(c):

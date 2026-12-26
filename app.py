@@ -8,27 +8,32 @@ import audit
 import permissions
 import ui
 from services import Clinique, ErreurMetier
-from vues import admin, login, medecin, notifications, parametres, patient, secretaire, securite, specialites
+from vues import (admin, login, medecin, notifications, parametres, patient, patient_pages, secretaire,
+                  securite, specialites)
 
 st.set_page_config(page_title="CliniqueFlow", page_icon=":material/ecg_heart:", layout="wide",
                    initial_sidebar_state="collapsed")
 
 # role : {page du menu : fonction qui l'affiche}
 MENUS = {
-    "Patient": {"Accueil": patient.accueil, "Médecins": patient.medecins, "Spécialités": patient.specialites,
-                "Mes rendez-vous": patient.mes_rendez_vous, "Mon historique": patient.historique},
-   "Secrétaire": {
+    "Patient": {"Accueil": patient_pages.accueil, "Spécialités": patient_pages.specialites,
+                "Mes rendez-vous": patient.mes_rendez_vous, "Mon historique": patient.historique,
+                "Profil": patient_pages.profil},
+  "Secrétaire": {
     "Dashboard": secretaire.dashboard,
+    "Demandes": secretaire.demandes,
     "Planning": secretaire.planning,
     "Nouveau rendez-vous": secretaire.nouveau_rdv,
     "Patients": secretaire.patients
 },
-    "Médecin": {"Agenda du jour": medecin.agenda, "Dossier patient": medecin.dossier},
+    "Médecin": {"Tableau de bord": medecin.tableau_de_bord, "Mon agenda": medecin.agenda,
+                "Comptes rendus": medecin.comptes_rendus, "Dossiers patients": medecin.dossiers,
+                "Profil": medecin.profil},
     "Admin": {"Dashboard": admin.dashboard, "Patients": admin.patients, "Médecins": admin.medecins,
               "Rendez-vous": admin.rendez_vous, "Consultations": admin.consultations,
               "Utilisateurs": admin.utilisateurs, "Rapports": admin.rapports},
 }
-PAGES_CACHEES = {"Patient": {"Réservation": patient.reservation, "Confirmation": patient.confirmation},
+PAGES_CACHEES = {"Patient": {"Médecins": patient.medecins, "Réservation": patient.reservation, "Confirmation": patient.confirmation},
                  "Admin": {"Base de données": admin.base_de_donnees, "Activités": admin.activites,
                            "Notifications": notifications.page, "Paramètres": parametres.page, "Spécialités": specialites.page}}
 
@@ -47,7 +52,8 @@ ACCES = {
                 "Réservation": ("rendez_vous", "create"), "Confirmation": ("rendez_vous", "create")},
     "Secrétaire": {"Dashboard": ("rendez_vous", "view"), "Planning": ("rendez_vous", "view"),
                    "Nouveau rendez-vous": ("rendez_vous", "create"), "Patients": ("patients", "view")},
-    "Médecin": {"Agenda du jour": ("rendez_vous", "view"), "Dossier patient": ("consultations", "view")},
+    "Médecin": {"Tableau de bord": ("rendez_vous", "view"), "Mon agenda": ("rendez_vous", "view"),
+                "Comptes rendus": ("consultations", "view"), "Dossiers patients": ("consultations", "view")},
 }
 
 
@@ -111,7 +117,7 @@ if role:     # role et activation relus dans MongoDB a chaque requete
             login.deconnecter()
         role = st.session_state.role = compte.get("role", "Patient")
 st.session_state.setdefault("page", "")
-if st.session_state.page not in ("Dossier patient", "Mon historique"):
+if st.session_state.page not in ("Dossiers patients", "Mon historique"):
     st.session_state.pop("audit_dossier", None)
 st.session_state.setdefault("patient_id", "P00001")
 if role != "Admin":                 # l'admin a sa propre barre (avec notifications)

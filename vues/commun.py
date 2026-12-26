@@ -35,9 +35,9 @@ def age(p):
     return j.year - n.year - ((j.month, j.day) < (n.month, n.day))
 
 
-def afficher_historique(c, patient_id):
-    """A4 : historique des consultations."""
-    liste = c.historique_patient(patient_id)
+def afficher_historique(c, patient_id, medecin_id=None):
+    """A4 : historique des consultations (d'un seul medecin si medecin_id est donne)."""
+    liste = c.historique_patient(patient_id, medecin_id=medecin_id)
     ui.titre(f"Historique des consultations ({len(liste)})")
     if not liste:
         st.info("Aucune consultation pour le moment.")

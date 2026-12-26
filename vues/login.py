@@ -14,7 +14,7 @@ from vues import securite
 
 PREMIERE_PAGE = {
     "Patient": "Accueil",
-    "Médecin": "Agenda du jour",
+    "Médecin": "Tableau de bord",
     "Secrétaire": "Dashboard",
     "Admin": "Dashboard"
 }
@@ -108,6 +108,25 @@ def page(c):
                     _entrer(identifiant, compte.get("role", "Patient"))
                 _echec(identifiant)
                 st.error("Identifiant ou mot de passe incorrect.")
+        with st.expander("Mot de passe oublié ?"), st.form("oubli"):
+            st.caption("Réservé aux patients. Le personnel s'adresse à l'administrateur.")
+            numero_o = normaliser(st.text_input("Numéro patient", placeholder="P00001", key="o_num"))
+            tel_o = st.text_input("Téléphone enregistré à la clinique", key="o_tel")
+            mdp_o = st.text_input("Nouveau mot de passe (8 caractères minimum)", type="password", key="o_mdp")
+            if st.form_submit_button("Changer le mot de passe", width="stretch"):
+                p = c.patient(numero_o)
+                if len(mdp_o) < 8:
+                    st.error("Le mot de passe doit avoir au moins 8 caractères.")
+                elif not p or _chiffres(tel_o) != _chiffres(p["telephone"]):
+                    st.error("Le numéro patient et le téléphone ne correspondent pas.")
+                else:
+                    sel = os.urandom(16)
+                    r = c.base.comptes.update_one({"_id": numero_o},
+                                                  {"$set": {"sel": sel, "hash": hacher(mdp_o, sel)}})
+                    if r.matched_count:
+                        st.success("Mot de passe changé. Connectez-vous avec le nouveau.")
+                    else:
+                        st.error("Aucun compte : utilisez « Activer mon compte ».")
         with st.expander("Première visite ? Activer mon compte"), st.form("inscription"):
             numero = normaliser(st.text_input("Numéro patient", placeholder="P00001", key="n_num"))
             tel = st.text_input("Téléphone enregistré à la clinique", key="n_tel")
