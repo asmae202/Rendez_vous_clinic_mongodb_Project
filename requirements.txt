@@ -1,3 +1,6 @@
 pymongo
 faker
 streamlit
+plotly
+openpyxl
+segno

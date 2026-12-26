@@ -1,6 +1,8 @@
 """BACKEND : toutes les operations MongoDB de l'application (E3, E5, E7).
 L'interface (app.py et vues/) appelle ces fonctions et ne parle jamais directement a MongoDB.
 """
+import hashlib
+import os
 import re
 from datetime import date, datetime, timedelta
 
@@ -10,11 +12,10 @@ from bson import ObjectId
 from gridfs import GridFS
 
 from connexion import NOM_BASE, jour, ouvrir_client
+from sms import notifier, notifier_en_fond
 from schema import creneaux_du_jour
-
-
-class ErreurMetier(Exception):
-    """Erreur a afficher telle quelle a l'utilisateur."""
+from controle import proteger
+from permissions import ErreurMetier
 
 
 TYPE_PRIVE = "Fiche de référence privée"              # visible par le medecin uniquement
@@ -35,6 +36,7 @@ def verifier_fichier(nom, contenu):
     return signature[1]
 
 
+@proteger
 class Clinique:
     def __init__(self, client=None):
         self.client = client or ouvrir_client()
@@ -43,6 +45,20 @@ class Clinique:
     # ------------------------------------------------------------------
     # Les 5 acces du sujet
     # ------------------------------------------------------------------
+    def prevenir(self, rdv_id, evenement):
+        """Site + email + SMS au patient et au medecin. Un echec d'envoi n'annule jamais l'operation."""
+        try:
+            r = self.base.rendez_vous.find_one({"_id": rdv_id})
+            quand = f"le {r['date']:%d/%m/%Y} à {r['heure']}"
+            for role, col, texte in (
+                    ("patient", self.base.patients, f"CliniqueFlow : votre rendez-vous avec {r['medecin']['nom']} {quand} est {evenement}."),
+                    ("medecin", self.base.medecins, f"CliniqueFlow : le rendez-vous de {r['patient']['nom']} {quand} est {evenement}.")):
+                personne = col.find_one({"_id": r[role]["_id"]})
+                if personne:
+                    notifier(self.base, f"rdv-{rdv_id}-{role}-{datetime.now():%Y%m%d%H%M%S%f}", personne, texte)
+        except Exception as err:   # la reservation est deja enregistree
+            print("Notification non envoyee :", err)
+
     def creneaux_libres(self, medecin_id, d: date):
         """A1. Creneaux libres d'un medecin pour une journee : UNE lecture par _id."""
         agenda = self.base.agendas.find_one({"_id": f"{medecin_id}_{d.isoformat()}"})
@@ -95,6 +111,12 @@ class Clinique:
 
         with self.client.start_session() as session:
             session.with_transaction(operations)   # une exception annule tout
+        self.journaliser(f"Nouveau rendez-vous : {patient['nom']} avec {medecin['nom']}", "event")
+        self.prevenir(rdv["_id"], "en attente de confirmation" if statut == "EN_ATTENTE" else "confirmé")
+        attente = statut == "EN_ATTENTE"
+        notifier_en_fond(self.base, "demande" if attente else "rdv_nouveau", rdv["_id"],
+                         f"{patient['nom']} avec {medecin['nom']}, le {d:%d/%m/%Y} à {heure}",
+                         evenement_bis="rdv_nouveau" if attente else None)
         return rdv
 
     def agenda_du_jour(self, medecin_id, d: date, avec_annules=False):
@@ -279,6 +301,10 @@ class Clinique:
                 {"$set": {"creneaux.$.libre": True}}, session=session)
         with self.client.start_session() as session:
             session.with_transaction(operations)
+        self.prevenir(rdv_id, "annulé")
+        r = self.base.rendez_vous.find_one({"_id": rdv_id})
+        notifier_en_fond(self.base, "rdv_annule", rdv_id,
+                         f"{r['patient']['nom']} avec {r['medecin']['nom']}, le {r['date']:%d/%m/%Y} à {r['heure']}")
 
     def rejeter_rdv(self, rdv_id, motif_rejet):
         """Rejette une demande en attente et libère son créneau dans une transaction."""
@@ -314,6 +340,7 @@ class Clinique:
         r = self.base.rendez_vous.update_one({"_id": rdv_id, "statut": "EN_ATTENTE"}, {"$set": {"statut": "CONFIRME"}})
         if r.modified_count == 0:
             raise ErreurMetier("Ce rendez-vous n'est plus en attente.")
+        self.prevenir(rdv_id, "confirmé")
 
     @staticmethod
     def _deja_commence():
@@ -498,6 +525,22 @@ class Clinique:
             "statut": {"$in": ["CONFIRME", "EN_ATTENTE"]}, "date": jour(date.today()),
             "heure": {"$gte": datetime.now().strftime("%H:%M")}}).sort("heure", 1).limit(limite))
 
+    def prochains_rdv(self, limite=2):
+        """Les prochains rendez-vous (confirmes ou en attente), tous medecins confondus."""
+        filtre = {"statut": {"$in": ["CONFIRME", "EN_ATTENTE"]}, **self._a_partir_de_maintenant()}
+        return list(self.base.rendez_vous.find(filtre).sort([("date", 1), ("heure", 1)]).limit(limite))
+
+    def taches_du_jour(self):
+        """(texte, fait, total) : calcule a partir des donnees du jour."""
+        auj = jour(date.today())
+        rdv = lambda statuts: self.base.rendez_vous.count_documents({"date": auj, "statut": {"$in": statuts}})
+        nouveaux = self.base.patients.distinct("_id", {"date_ajout": {"$gte": auj}})
+        vus = self.base.consultations.distinct("patient_id", {"patient_id": {"$in": nouveaux}})
+        return [("Valider les demandes de rendez-vous", rdv(["CONFIRME", "TERMINE", "ABSENT"]),
+                 rdv(["EN_ATTENTE", "CONFIRME", "TERMINE", "ABSENT"])),
+                ("Mettre à jour les comptes rendus", rdv(["TERMINE"]), rdv(["CONFIRME", "TERMINE"])),
+                ("Consulter les nouveaux patients", len(vus), len(nouveaux))]
+
     # ------------------------------------------------------------------
     # Medecins et patients
     # ------------------------------------------------------------------
@@ -510,10 +553,12 @@ class Clinique:
     def medecin(self, medecin_id):
         return self.base.medecins.find_one({"_id": medecin_id})
 
-    def ajouter_medecin(self, nom, specialite, telephone, experience):
+    def ajouter_medecin(self, nom, specialite, telephone, experience, email="", cin=""):
         """Cree le medecin et ses agendas des 60 prochains jours dans une transaction."""
         if not nom.strip():
             raise ErreurMetier("Le nom est obligatoire.")
+        if self.base.specialites.find_one({"_id": specialite, "actif": False}):
+            raise ErreurMetier("Cette spécialité est désactivée.")
         id_ = f"M{self._numero('medecins'):02d}"
         nom = nom.strip() if nom.strip().lower().startswith("dr") else f"Dr. {nom.strip()}"
         jours = [date.today() + timedelta(days=i) for i in range(61)]
@@ -523,14 +568,16 @@ class Clinique:
 
         def operations(session):
             self.base.medecins.insert_one({"_id": id_, "nom": nom, "specialite": specialite, "telephone": telephone,
-                                           "experience": experience, "actif": True}, session=session)
+                                           "experience": experience, "actif": True, "email": email.strip(), "cin": cin.strip().upper(), "date_ajout": datetime.now()}, session=session)
             self.base.agendas.insert_many(agendas, session=session)
         with self.client.start_session() as session:
             session.with_transaction(operations)
+        self.journaliser(f"Nouveau médecin ajouté : {nom}", "stethoscope")
         return id_
 
     def changer_activite(self, medecin_id, actif):
         self.base.medecins.update_one({"_id": medecin_id}, {"$set": {"actif": actif}})
+        self.journaliser(f"Médecin {'réactivé' if actif else 'désactivé'} : {self.medecin(medecin_id)['nom']}", "settings")
 
     def patient(self, patient_id):
         return self.base.patients.find_one({"_id": patient_id})
@@ -546,13 +593,15 @@ class Clinique:
         curseur = self.base.patients.find(filtre).sort([("nom", 1), ("_id", 1)]).skip(page * taille).limit(taille)
         return list(curseur), total
 
-    def ajouter_patient(self, nom, sexe, naissance, telephone, ville, allergies):
+    def ajouter_patient(self, nom, sexe, naissance, telephone, ville, allergies, cin="", email=""):
         if not nom.strip() or not telephone.strip():
             raise ErreurMetier("Le nom et le téléphone sont obligatoires.")
         id_ = f"P{self._numero('patients'):05d}"
         self.base.patients.insert_one({"_id": id_, "nom": nom.strip(), "sexe": sexe, "date_naissance": jour(naissance),
-                                       "telephone": telephone.strip(), "email": "", "adresse": "", "ville": ville,
-                                       "allergies": allergies})
+                                       "telephone": telephone.strip(), "email": email.strip(), "cin": cin.strip().upper(), "adresse": "", "ville": ville,
+                                       "allergies": allergies, "date_ajout": datetime.now()})
+        self.journaliser(f"Nouveau patient inscrit : {nom.strip()}", "person_add")
+        notifier_en_fond(self.base, "patient_nouveau", id_, f"{nom.strip()} (dossier {id_})")
         return id_
 
     def modifier_patient(self, patient_id, *, nom, telephone, ville, email, naissance):
@@ -654,6 +703,410 @@ class Clinique:
             lignes.append({"collection": nom, "documents": s["count"], "taille": s["size"] / 1048576,
                            "index": [i["name"] for i in self.base[nom].list_indexes()]})
         return lignes
+
+    # ------------------------------------------------------------------
+    # Tableau de bord, activites et notifications de l'administrateur
+    # ------------------------------------------------------------------
+    def journaliser(self, texte, icone):
+        self.base.activites.insert_one({"texte": texte, "icone": icone, "date": datetime.now()})
+
+    def activites(self, limite=4):
+        return list(self.base.activites.find().sort("date", -1).limit(limite))
+
+    def non_lues(self, compte_id):
+        vu = (self.base.comptes.find_one({"_id": compte_id}) or {}).get("vu_le")
+        return self.base.activites.count_documents({"date": {"$gt": vu}} if vu else {})
+
+    def marquer_lu(self, compte_id):
+        self.base.comptes.update_one({"_id": compte_id}, {"$set": {"vu_le": datetime.now()}})
+
+    def utilisateurs(self, limite=100):
+        roles = list(self.base.comptes.find({}, {"hash": 0, "sel": 0}).sort("date_ajout", -1).limit(limite))
+        for u in roles:
+            fiche = (self.medecin(u["_id"]) if u.get("role") == "Médecin" else
+                     self.patient(u["_id"]) if u.get("role", "Patient") == "Patient" else None)
+            u["nom"] = fiche["nom"] if fiche else u.get("nom") or u["_id"].capitalize()
+            u["actif"] = u.get("actif", True) and (fiche.get("actif", True) if fiche else True)
+        return roles
+
+    def enregistrer_rapport(self, genre, du: date, au: date, format_, lignes):
+        self.base.rapports.insert_one({"genre": genre, "du": jour(du), "au": jour(au), "format": format_,
+                                       "lignes": lignes, "date": datetime.now()})
+
+    def rapports_generes(self, limite=5):
+        return list(self.base.rapports.find().sort("date", -1).limit(limite))
+
+    def lignes_rapport(self, genre, du: date, au: date):
+        """Texte d'un rapport PDF sur la periode [du, au] ; genre "global" = tout."""
+        periode = {"$gte": jour(du), "$lt": jour(au) + timedelta(days=1)}
+        lignes = [f"Période : du {du:%d/%m/%Y} au {au:%d/%m/%Y}"]
+
+        def compter(collection, champ, titre):
+            lignes.extend(["", titre])
+            res = list(self.base[collection].aggregate([
+                {"$match": {"date": periode}}, {"$group": {"_id": f"${champ}", "n": {"$sum": 1}}}, {"$sort": {"n": -1}}]))
+            lignes.extend([f"  {x['_id'] or 'Non renseigné'} : {x['n']}" for x in res] or ["  Aucune donnée."])
+
+        def lister(collection, texte):
+            total = self.base[collection].count_documents({"date": periode})
+            lignes.extend(["", f"Liste ({min(total, 300)} sur {total})"])
+            lignes.extend(texte(x) for x in self.base[collection].find({"date": periode}).sort("date", 1).limit(300))
+
+        if genre in ("rdv", "global"):
+            compter("rendez_vous", "statut", "Rendez-vous par statut")
+        if genre == "rdv":
+            lister("rendez_vous", lambda r: f"{r['date']:%d/%m/%Y} {r.get('heure', '')} - {r['patient']['nom']} - "
+                                            f"{r['medecin']['nom']} - {r['statut']}")
+        if genre in ("consultations", "global"):
+            compter("consultations", "specialite", "Consultations par spécialité")
+        if genre == "consultations":
+            lister("consultations", lambda x: f"{x['date']:%d/%m/%Y} - {x['patient_id']} - {x.get('medecin', {}).get('nom', '')}"
+                                              f" - {x.get('diagnostic', '')}")
+        if genre in ("patients", "global"):
+            nouveaux = {"date_ajout": periode}
+            lignes.extend(["", "Patients", f"  Total inscrits : {self.base.patients.count_documents({})}",
+                           f"  Ajoutés sur la période : {self.base.patients.count_documents(nouveaux)}"])
+            if genre == "patients":
+                lignes.extend(f"  {p['_id']} - {p['nom']} - {p.get('ville', '')}"
+                              for p in self.base.patients.find(nouveaux).limit(300))
+        if genre in ("activite", "global"):
+            compter("rendez_vous", "medecin.specialite", "Rendez-vous par spécialité")
+            compter("rendez_vous", "medecin.nom", "Rendez-vous par médecin")
+        return lignes
+
+    def rdv_par_jour(self, debut: date):
+        return list(self.base.rendez_vous.aggregate([
+            {"$match": {"date": {"$gte": jour(debut), "$lte": jour(date.today())}}},
+            {"$group": {"_id": "$date", "nombre": {"$sum": 1}}}]))
+
+    def rdv_par_specialite(self):
+        return list(self.base.rendez_vous.aggregate([
+            {"$group": {"_id": "$medecin.specialite", "nombre": {"$sum": 1}}}, {"$sort": {"nombre": -1}}]))
+
+    def variation(self, collection):
+        """% entre les 30 derniers jours et les 30 precedents (None si rien a comparer)."""
+        fin = jour(date.today()) + timedelta(days=1)
+        milieu, debut = fin - timedelta(days=30), fin - timedelta(days=60)
+        n = lambda a, b: self.base[collection].count_documents({"date": {"$gte": a, "$lt": b}})
+        avant = n(debut, milieu)
+        return round(100 * (n(milieu, fin) - avant) / avant) if avant else None
+
+    # ------------------------------------------------------------------
+    # Page "Gestion des patients"
+    # ------------------------------------------------------------------
+    def _ids_rdv(self, debut, fin=None):
+        """Patients ayant au moins un rendez-vous (non annule) dans la periode."""
+        periode = {"$gte": debut, **({"$lt": fin} if fin else {})}
+        return self.base.rendez_vous.distinct("patient._id", {"date": periode, "statut": {"$ne": "ANNULE"}})
+
+    def stats_patients(self):
+        """Actif = un rendez-vous (non annule) depuis 12 mois ou a venir ; sinon inactif."""
+        auj = datetime.now()
+        compter = self.base.patients.count_documents
+        mois = jour(date.today()).replace(day=1)
+        mois_avant = (mois - timedelta(days=1)).replace(day=1)
+        total, total_avant = compter({}), compter({"date_ajout": {"$lt": auj - timedelta(days=30)}})
+        actifs = len(self._ids_rdv(jour(date.today()) - timedelta(days=365)))
+        actifs_avant = len(self._ids_rdv(jour(date.today()) - timedelta(days=395), jour(date.today()) - timedelta(days=30)))
+        nouveaux = compter({"date_ajout": {"$gte": mois}})
+        nouveaux_avant = compter({"date_ajout": {"$gte": mois_avant, "$lt": mois}})
+        pct = lambda a, b: round(100 * (a - b) / b) if b else None
+        return {"total": total, "v_total": self.croissance("patients"), "actifs": actifs,
+                "v_actifs": pct(actifs, actifs_avant), "inactifs": total - actifs,
+                "v_inactifs": pct(total - actifs, total_avant - actifs_avant),
+                "nouveaux": nouveaux, "v_nouveaux": pct(nouveaux, nouveaux_avant)}
+
+    def liste_patients(self, texte="", statut=None, tri="date", page=0, taille=5):
+        actifs = self._ids_rdv(jour(date.today()) - timedelta(days=365))
+        conditions = []
+        if statut:
+            conditions.append({"_id": {"$in" if statut == "Actif" else "$nin": actifs}})
+        texte = texte.strip()
+        if texte:
+            motif = {"$regex": re.escape(texte), "$options": "i"}
+            ou = [{"nom": motif}, {"cin": motif}, {"_id": motif}, {"telephone": motif}]
+            chiffres = re.sub(r"[ +.-]", "", texte)
+            if chiffres.isdigit() and len(chiffres) > 3:           # 0612... retrouve +212 6 12...
+                ou.append({"telephone": {"$regex": r"\s*".join(chiffres.removeprefix("0"))}})
+            conditions.append({"$or": ou})
+        filtre = {"$and": conditions} if conditions else {}
+        ordre = {"date": ("date_ajout", -1), "nom": ("nom", 1), "age": ("date_naissance", 1)}[tri]
+        total = self.base.patients.count_documents(filtre)
+        liste = list(self.base.patients.find(filtre).sort([ordre, ("_id", 1)]).skip(page * taille).limit(taille))
+        ensemble = set(actifs)
+        for p in liste:
+            p["statut"] = "Actif" if p["_id"] in ensemble else "Inactif"
+        return liste, total
+
+    def modifier_patient(self, id_, nom, sexe, naissance, telephone, ville, cin, email):
+        if not nom.strip() or not telephone.strip():
+            raise ErreurMetier("Le nom et le téléphone sont obligatoires.")
+        self.base.patients.update_one({"_id": id_}, {"$set": {
+            "nom": nom.strip(), "sexe": sexe, "date_naissance": jour(naissance), "telephone": telephone.strip(),
+            "ville": ville, "cin": cin.strip().upper(), "email": email.strip()}})
+        # le nom est recopie dans les rendez-vous (reference etendue)
+        self.base.rendez_vous.update_many({"patient._id": id_}, {"$set": {"patient.nom": nom.strip()}})
+        self.journaliser(f"Fiche patient modifiée : {nom.strip()}", "settings")
+
+    def supprimer_patient(self, id_):
+        if (self.base.rendez_vous.count_documents({"patient._id": id_}, limit=1)
+                or self.base.consultations.count_documents({"patient_id": id_}, limit=1)):
+            raise ErreurMetier("Ce patient a un historique médical : il ne peut pas être supprimé.")
+        p = self.patient(id_)
+        self.base.patients.delete_one({"_id": id_})
+        self.base.comptes.delete_one({"_id": id_})
+        self.journaliser(f"Patient supprimé : {p['nom']}", "settings")
+
+    # ------------------------------------------------------------------
+    # Page "Gestion des medecins"
+    # ------------------------------------------------------------------
+    def stats_medecins(self):
+        debut = date.today().replace(day=1)
+        suivant = (debut + timedelta(days=32)).replace(day=1)
+        avant = (debut - timedelta(days=1)).replace(day=1)
+        rdv = lambda a, b: self.base.rendez_vous.count_documents(
+            {"date": {"$gte": jour(a), "$lt": jour(b)}, "statut": {"$ne": "ANNULE"}})
+        mois, ancien = rdv(debut, suivant), rdv(avant, debut)
+        return {"total": self.base.medecins.count_documents({}),
+                "specialites": len(self.base.medecins.distinct("specialite")), "rdv_mois": mois,
+                "v_rdv": round(100 * (mois - ancien) / ancien) if ancien else None,
+                "consultations": self.base.consultations.estimated_document_count()}
+
+    def liste_medecins(self, texte="", specialite=None, actif=None, page=0, taille=5):
+        filtre = {}
+        if specialite:
+            filtre["specialite"] = specialite
+        if actif is not None:
+            filtre["actif"] = actif
+        if texte.strip():
+            motif = {"$regex": re.escape(texte.strip()), "$options": "i"}
+            filtre["$or"] = [{"nom": motif}, {"specialite": motif}, {"cin": motif}]
+        total = self.base.medecins.count_documents(filtre)
+        liste = list(self.base.medecins.find(filtre).sort("_id", 1).skip(page * taille).limit(taille))
+        return liste, total
+
+    def modifier_medecin(self, id_, nom, specialite, telephone, experience, email, actif, cin=None):
+        nom = nom.strip()
+        if not nom:
+            raise ErreurMetier("Le nom est obligatoire.")
+        self.base.medecins.update_one({"_id": id_}, {"$set": {
+            "nom": nom, "specialite": specialite, "telephone": telephone.strip(), "experience": experience,
+            "email": email.strip(), "actif": actif, **({} if cin is None else {"cin": cin.strip().upper()})}})
+        # copies dans les rendez-vous et consultations ; la specialite passee reste telle quelle
+        self.base.rendez_vous.update_many({"medecin._id": id_}, {"$set": {"medecin.nom": nom}})
+        self.base.rendez_vous.update_many({"medecin._id": id_, "date": {"$gte": jour(date.today())}},
+                                          {"$set": {"medecin.specialite": specialite}})
+        self.base.consultations.update_many({"medecin._id": id_}, {"$set": {"medecin.nom": nom}})
+        self.journaliser(f"Fiche médecin modifiée : {nom}", "settings")
+
+    def supprimer_medecin(self, id_):
+        if (self.base.rendez_vous.count_documents({"medecin._id": id_}, limit=1)
+                or self.base.consultations.count_documents({"medecin._id": id_}, limit=1)):
+            raise ErreurMetier("Ce médecin a un historique : désactivez-le avec le bouton Modifier.")
+        m = self.medecin(id_)
+        self.base.agendas.delete_many({"medecin_id": id_})
+        self.base.medecins.delete_one({"_id": id_})
+        self.base.comptes.delete_one({"_id": id_})
+        self.journaliser(f"Médecin supprimé : {m['nom']}", "settings")
+
+    # ------------------------------------------------------------------
+    # Page "Gestion des rendez-vous"
+    # ------------------------------------------------------------------
+    def rdv_par_statut(self):
+        return {x["_id"]: x["nombre"] for x in self.base.rendez_vous.aggregate(
+            [{"$group": {"_id": "$statut", "nombre": {"$sum": 1}}}])}
+
+    def liste_rdv(self, texte="", medecin_id=None, specialite=None, statut=None, depuis=None, page=0, taille=5):
+        filtre = {}
+        if medecin_id:
+            filtre["medecin._id"] = medecin_id
+        if specialite:
+            filtre["medecin.specialite"] = specialite
+        if statut:
+            filtre["statut"] = statut
+        if depuis:
+            filtre["date"] = {"$gte": jour(depuis)}
+        if texte.strip():
+            motif = {"$regex": re.escape(texte.strip()), "$options": "i"}
+            filtre["$or"] = [{"patient.nom": motif}, {"medecin.nom": motif}]
+        total = self.base.rendez_vous.count_documents(filtre)
+        sens = 1 if depuis else -1
+        return list(self.base.rendez_vous.find(filtre).sort([("date", sens), ("heure", sens), ("_id", 1)])
+                    .skip(page * taille).limit(taille)), total
+
+    def deplacer_rdv(self, rdv_id, d: date, heure):
+        """TRANSACTION : reserver le nouveau creneau, liberer l'ancien, modifier le rendez-vous."""
+        if datetime.strptime(f"{d} {heure}", "%Y-%m-%d %H:%M") < datetime.now():
+            raise ErreurMetier("Ce créneau est déjà passé.")
+
+        def operations(session):
+            rdv = self.base.rendez_vous.find_one({"_id": rdv_id, "statut": {"$in": ["EN_ATTENTE", "CONFIRME"]}},
+                                                 session=session)
+            if not rdv:
+                raise ErreurMetier("Ce rendez-vous ne peut plus être déplacé.")
+            m = rdv["medecin"]["_id"]
+            pris = self.base.agendas.update_one(
+                {"_id": f"{m}_{d.isoformat()}", "creneaux": {"$elemMatch": {"heure": heure, "libre": True}}},
+                {"$set": {"creneaux.$.libre": False}}, session=session)
+            if pris.modified_count == 0:
+                raise ErreurMetier("Ce créneau n'est plus libre.")
+            self.base.agendas.update_one(
+                {"_id": f"{m}_{rdv['date'].date().isoformat()}", "creneaux.heure": rdv["heure"]},
+                {"$set": {"creneaux.$.libre": True}}, session=session)
+            self.base.rendez_vous.update_one({"_id": rdv_id}, {"$set": {"date": jour(d), "heure": heure}},
+                                             session=session)
+        with self.client.start_session() as session:
+            session.with_transaction(operations)
+        self.journaliser(f"Rendez-vous déplacé : {rdv_id}", "event")
+        self.prevenir(rdv_id, "déplacé")
+
+    def supprimer_rdv(self, rdv_id):
+        """Seulement un rendez-vous annule ou manque : son creneau n'est pas lie a une consultation."""
+        r = self.base.rendez_vous.delete_one({"_id": rdv_id, "statut": {"$in": ["ANNULE", "ABSENT"]}})
+        if r.deleted_count == 0:
+            raise ErreurMetier("Un rendez-vous terminé fait partie de l'historique médical.")
+        self.journaliser(f"Rendez-vous supprimé : {rdv_id}", "event")
+
+    # ------------------------------------------------------------------
+    # Page "Gestion des consultations"
+    # ------------------------------------------------------------------
+    def stats_consultations(self):
+        col = self.base.consultations
+        total, en_cours = col.count_documents({}), col.count_documents({"statut": "EN_COURS"})
+        return {"total": total, "en_cours": en_cours, "terminees": total - en_cours,
+                "patients": len(col.distinct("patient_id")),
+                "diagnostics": len([d for d in col.distinct("diagnostic") if d])}
+
+    def liste_consultations(self, texte="", jours=None, specialite=None, statut=None, page=0, taille=5):
+        conditions = []
+        if jours:
+            conditions.append({"date": {"$gte": jour(date.today()) - timedelta(days=jours - 1)}})
+        if specialite:
+            conditions.append({"specialite": specialite})
+        if statut:
+            conditions.append({"statut": "EN_COURS" if statut == "EN_COURS" else {"$ne": "EN_COURS"}})
+        if texte.strip():
+            motif = {"$regex": re.escape(texte.strip()), "$options": "i"}
+            conditions.append({"$or": [
+                {"patient_id": {"$in": self.base.patients.distinct("_id", {"nom": motif})}},
+                {"medecin.nom": motif},
+                {"rdv_id": {"$in": self.base.rendez_vous.distinct("_id", {"motif": motif})}}]})
+        filtre = {"$and": conditions} if conditions else {}
+        total = self.base.consultations.count_documents(filtre)
+        liste = list(self.base.consultations.find(filtre).sort([("date", -1), ("_id", -1)])
+                     .skip(page * taille).limit(taille))
+        for x in liste:
+            r = self.base.rendez_vous.find_one({"_id": x.get("rdv_id")}) or {}
+            x["motif"], x["heure"] = r.get("motif", ""), r.get("heure", "")
+            x["patient"] = self.patient(x["patient_id"]) or {}
+        return liste, total
+
+    def rdv_sans_consultation(self, limite=50):
+        faits = self.base.consultations.distinct("rdv_id", {"date": {"$gte": jour(date.today()) - timedelta(days=30)}})
+        return list(self.base.rendez_vous.find({
+            "statut": {"$in": ["CONFIRME", "EN_ATTENTE"]}, "date": {"$lte": jour(date.today())},
+            "_id": {"$nin": faits}}).sort([("date", -1), ("heure", -1)]).limit(limite))
+
+    def enregistrer_consultation(self, rdv_id, diagnostic, medicaments, notes, terminee):
+        """TRANSACTION : creer ou modifier la consultation ; si terminee, le rendez-vous passe a TERMINE."""
+        if terminee and not diagnostic.strip():
+            raise ErreurMetier("Le diagnostic est obligatoire pour terminer.")
+
+        def operations(session):
+            rdv = self.base.rendez_vous.find_one({"_id": rdv_id}, session=session)
+            if not rdv or rdv["statut"] in ("ANNULE", "ABSENT"):
+                raise ErreurMetier("Rendez-vous introuvable ou annulé.")
+            if rdv["statut"] == "TERMINE" and not terminee:
+                raise ErreurMetier("Une consultation terminée ne peut pas repasser en cours.")
+            self.base.consultations.update_one({"rdv_id": rdv_id}, {"$set": {
+                "rdv_id": rdv_id, "patient_id": rdv["patient"]["_id"],
+                "medecin": {"_id": rdv["medecin"]["_id"], "nom": rdv["medecin"]["nom"]},
+                "specialite": rdv["medecin"]["specialite"], "date": rdv["date"],
+                "diagnostic": diagnostic.strip(), "medicaments": medicaments, "notes": notes.strip(),
+                "statut": "TERMINEE" if terminee else "EN_COURS"}}, upsert=True, session=session)
+            if terminee:
+                self.base.rendez_vous.update_one({"_id": rdv_id}, {"$set": {"statut": "TERMINE"}}, session=session)
+        with self.client.start_session() as session:
+            session.with_transaction(operations)
+        self.journaliser(f"Consultation enregistrée : {rdv_id}", "stethoscope")
+
+    def supprimer_consultation(self, id_):
+        self.base.consultations.delete_one({"_id": id_, "statut": "EN_COURS"})
+        self.journaliser("Consultation en cours supprimée", "settings")
+
+    # ------------------------------------------------------------------
+    # Page "Gestion des utilisateurs"
+    # ------------------------------------------------------------------
+    def comptes_detailles(self):
+        liste = list(self.base.comptes.find({}, {"hash": 0, "sel": 0}).sort([("date_ajout", -1), ("_id", 1)]))
+        for u in liste:
+            u.setdefault("role", "Patient")
+            fiche = (self.medecin(u["_id"]) if u["role"] == "Médecin" else
+                     self.patient(u["_id"]) if u["role"] == "Patient" else None) or {}
+            u["nom"] = fiche.get("nom") or u.get("nom") or u["_id"].capitalize()
+            u["email"] = u.get("email") or fiche.get("email") or ""
+            u["actif"] = u.get("actif", True) and fiche.get("actif", True)
+        return liste
+
+    @staticmethod
+    def _mot_de_passe(mdp):
+        if len(mdp) < 8:
+            raise ErreurMetier("Le mot de passe doit avoir au moins 8 caractères.")
+        sel = os.urandom(16)
+        return {"sel": sel, "hash": hashlib.pbkdf2_hmac("sha256", mdp.encode(), sel, 200_000)}
+
+    def creer_utilisateur(self, identifiant, role, mdp, email="", nom=""):
+        identifiant = identifiant.strip()
+        identifiant = identifiant.upper() if re.fullmatch(r"[pPmM]\d+", identifiant) else identifiant.lower()
+        if not identifiant:
+            raise ErreurMetier("L'identifiant est obligatoire.")
+        if role in ("Admin", "Secrétaire") and re.fullmatch(r"[PM]\d+", identifiant):
+            raise ErreurMetier("Cet identifiant est réservé aux patients et aux médecins.")
+        if self.base.comptes.find_one({"_id": identifiant}):
+            raise ErreurMetier("Ce compte existe déjà.")
+        self.base.comptes.insert_one({"_id": identifiant, "role": role, "email": email.strip(), "nom": nom.strip(),
+                                      "actif": True, "date_ajout": datetime.now(), **self._mot_de_passe(mdp)})
+        self.journaliser(f"Compte créé : {identifiant} ({role})", "person_add")
+
+    def modifier_utilisateur(self, identifiant, email, actif, mdp="", nom="", role=None):
+        champs = {"email": email.strip(), "actif": actif}
+        if role:
+            actuel = self.base.comptes.find_one({"_id": identifiant}, {"role": 1}) or {}
+            if actuel.get("role") == "Admin" and role != "Admin":
+                self._garder_un_admin(identifiant)
+            champs["role"] = role
+        if nom.strip():
+            champs["nom"] = nom.strip()
+        if mdp:
+            champs.update(self._mot_de_passe(mdp))
+        if not actif:
+            self._garder_un_admin(identifiant)
+        self.base.comptes.update_one({"_id": identifiant}, {"$set": champs})
+        self.journaliser(f"Compte modifié : {identifiant}", "settings")
+
+    def supprimer_utilisateur(self, identifiant):
+        self._garder_un_admin(identifiant)
+        self.base.comptes.delete_one({"_id": identifiant})
+        self.journaliser(f"Compte supprimé : {identifiant}", "settings")
+
+    def _garder_un_admin(self, identifiant):
+        u = self.base.comptes.find_one({"_id": identifiant})
+        if u and u.get("role") == "Admin" and not self.base.comptes.count_documents(
+                {"role": "Admin", "actif": {"$ne": False}, "_id": {"$ne": identifiant}}):
+            raise ErreurMetier("Il doit rester au moins un administrateur actif.")
+
+    def croissance(self, collection):
+        """% d'ajouts sur les 30 derniers jours (patients, medecins)."""
+        total = self.base[collection].count_documents({})
+        recents = self.base[collection].count_documents({"date_ajout": {"$gte": datetime.now() - timedelta(days=30)}})
+        return round(100 * recents / (total - recents)) if total > recents else 0
+
+    def derniers_rdv(self, statut=None, limite=50):
+        return list(self.base.rendez_vous.find({"statut": statut} if statut else {})
+                    .sort([("date", -1), ("heure", -1)]).limit(limite))
+
+    def dernieres_consultations(self, limite=50):
+        return list(self.base.consultations.find().sort("date", -1).limit(limite))
 
     def _numero(self, nom):
         """Numero suivant : $inc est atomique, deux utilisateurs n'ont jamais le meme."""
