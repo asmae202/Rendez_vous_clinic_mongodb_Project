@@ -3,3 +3,4 @@ faker
 streamlit
 plotly
 openpyxl
+segno

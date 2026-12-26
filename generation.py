@@ -44,6 +44,8 @@ def generer_medecins():
             "telephone": telephone(),
             "experience": random.randint(3, 30),
             "actif": True,
+            "cin": random.choice("ABCDEJKM") + random.choice("ABCDEFGH") + f"{random.randint(0, 999999):06d}",
+            "email": f"m{i + 1:02d}@example.com",
         })
     return medecins
 
@@ -65,6 +67,8 @@ def generer_patients():
             "adresse": faker.street_address(),
             "ville": random.choice(VILLES),
             "allergies": random.sample(ALLERGIES, random.choice([0, 0, 0, 1, 2])),   # tableau imbrique
+            "cin": random.choice("ABCDEJKM") + random.choice("ABCDEFGH") + f"{random.randint(0, 999999):06d}",
+            "date_ajout": __import__("datetime").datetime.now() - __import__("datetime").timedelta(days=random.randint(0, 730)),
         })
     return patients
 

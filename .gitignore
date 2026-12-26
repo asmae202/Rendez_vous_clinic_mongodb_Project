@@ -1,3 +1,15 @@
 __pycache__/
 .streamlit/secrets.toml
 sauvegardes/
+
+.env
+
+**/.env
+**/.streamlit/secrets.toml
+*.bak
+*.old
+*_avant*
+*_backup*
+backup_*/
+sauvegarde/
+*.zip

@@ -1,32 +1,36 @@
-"""Admin : page Rendez-vous (calendrier, semaine ou mois)."""
-import calendar
+"""Admin : page Rendez-vous (planning semaine ou jour)."""
 import csv
 import io
-import re
 from datetime import date, timedelta
-from html import escape as e
 
 import streamlit as st
+
+import audit
+import permissions
 
 import ui
 from connexion import jour
 from donnees_reference import MOTIFS, SPECIALITES
+from schema import APRES_MIDI, MATIN
 from services import ErreurMetier
-from vues.parametres import HERO_CSS
+from vues.admin_patients import CSS as CSS_TITRE
 
-MOIS = ["Janvier", "Février", "Mars", "Avril", "Mai", "Juin", "Juillet", "Août", "Septembre", "Octobre", "Novembre", "Décembre"]
-JOURS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"]
+MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre", "décembre"]
+JOURS = ["LUN", "MAR", "MER", "JEU", "VEN", "SAM", "DIM"]
 ACTIFS = ["CONFIRME", "EN_ATTENTE"]
-# couleur de chaque motif, dans l'ordre de MOTIFS : (fond, bord)
-TEINTES = [("#dcfbe6", "#0a9b3c"), ("#f1e2fd", "#9410d8"), ("#fde3f0", "#d8106a"), ("#fdf6d5", "#e7a400"), ("#dbf0fd", "#0a95e8")]
+# statut : (libellé, fond, bord)
+COULEURS = {"CONFIRME": ("Confirmés", "#dcf7e5", "#0a9b3c"), "EN_ATTENTE": ("En attente", "#fdf2cc", "#e7a400"),
+            "TERMINE": ("Terminés", "#dbe7fd", "#1769f0"), "ABSENT": ("Absents", "#e6e8f0", "#7b819c"),
+            "ANNULE": ("Annulés", "#fde3e5", "#c62828")}
 CSS = "<style>" + "".join(
-    f'[class*="st-key-ev{i}_"] button{{background:{f};border:none;border-left:5px solid {b};border-radius:8px;'
-    'justify-content:flex-start;text-align:left;padding:.25rem .4rem;font-size:.78rem;line-height:1.25}'
-    for i, (f, b) in enumerate(TEINTES)) + """
-[class*="st-key-hr_"]{border-top:1px solid #e6ebf2;min-height:52px}
-[class*="st-key-mj_"] button{padding:0;min-height:30px}
-.st-key-nouveau button{background:#08904a;border-color:#08904a;border-radius:24px}
-.cf-jr{text-align:center;font-weight:800;padding:.5rem;border-radius:8px;background:#f6f8fb}.cf-jr.auj{background:#c8f7d8}
+    f'[class*="st-key-ev_{s}_"] button{{background:{f};border:none;border-left:4px solid {b};border-radius:7px;'
+    'justify-content:flex-start;min-height:36px;padding:.2rem .6rem;font-size:.85rem}'
+    for s, (_, f, b) in COULEURS.items()) + """
+[class*="st-key-hr_"]{border-bottom:1px solid #e9edf3;padding-bottom:.25rem}
+.cf-jr{text-align:center;font-weight:800;padding:.6rem;background:#f4f6fa;border-radius:8px;color:#0b1446}
+.cf-jr.auj{background:#c8f7d8}
+.cf-res{display:flex;justify-content:space-between;padding:.45rem .8rem;border-radius:10px;color:#0b1446}
+.cf-res b{min-width:2.4rem;text-align:center;border-radius:10px}
 </style>"""
 
 
@@ -80,134 +84,142 @@ def _modifier(c, r):
         def enregistrer():
             if deplacer:
                 c.deplacer_rdv(r["_id"], d, heure)
+            permissions.exiger(c.base, "rendez_vous", "edit")
             c.base.rendez_vous.update_one({"_id": r["_id"]}, {"$set": {"motif": motif}})
+            if not deplacer and motif != r.get("motif", ""):
+                audit.log_activity("MODIFICATION", "RENDEZ_VOUS", f"Modification du motif d’un rendez-vous (ID : {r['_id']}).",
+                                   entity_id=r["_id"])
         _executer(enregistrer, "Rendez-vous modifié.")
     if r["statut"] == "EN_ATTENTE" and st.button("Confirmer", width="stretch"):
         _executer(lambda: c.confirmer_rdv(r["_id"]), "Rendez-vous confirmé.")
 
 
-def _aller(d):
-    st.session_state.r_jour = d
+@st.dialog("Demandes en attente", width="large")
+def _demandes(c):
+    demandes = c.rdv_en_attente(limite=50)
+    if not demandes:
+        st.info("Aucune demande en attente.")
+    for r in demandes:
+        a, b, d = st.columns([4, 1.2, 1.2], vertical_alignment="center")
+        a.write(f"**{r['patient']['nom']}** · {r['medecin']['nom']} · {ui.date_fr(r['date'], True)} à {r['heure']}")
+        if b.button("Confirmer", key=f"ok_{r['_id']}", type="primary"):
+            _executer(lambda: c.confirmer_rdv(r["_id"]), "Rendez-vous confirmé.")
+        if d.button("Refuser", key=f"non_{r['_id']}"):
+            _executer(lambda: c.annuler_rdv(r["_id"]), "Rendez-vous annulé.")
 
 
-def _decaler(sens, vue):
-    d = st.session_state.r_jour
-    if vue == "Semaine":
-        _aller(d + timedelta(weeks=sens))
-    else:
-        _aller((d.replace(day=15) + timedelta(days=30 * sens)).replace(day=1))
+@st.dialog("Annulations de la période", width="large")
+def _annulations(c, annules):
+    if not annules:
+        st.info("Aucune annulation sur cette période.")
+    for r in annules:
+        a, b = st.columns([5, 1.2], vertical_alignment="center")
+        a.write(f"**{r['patient']['nom']}** · {r['medecin']['nom']} · {ui.date_fr(r['date'], True)} à {r['heure']}")
+        if b.button("Supprimer", key=f"sup_{r['_id']}"):
+            _executer(lambda: c.supprimer_rdv(r["_id"]), "Rendez-vous supprimé.")
 
 
-def _mini(d):
-    a, t, b = st.columns([1, 4, 1], vertical_alignment="center")
-    a.button("‹", key="m_av", on_click=_decaler, args=(-1, "Mois"))
-    t.markdown(f"**{MOIS[d.month - 1]} {d.year}**")
-    b.button("›", key="m_ap", on_click=_decaler, args=(1, "Mois"))
-    for col, x in zip(st.columns(7), JOURS):
-        col.caption(x)
-    for semaine in calendar.monthcalendar(d.year, d.month):
-        for col, n in zip(st.columns(7), semaine):
-            if n:
-                col.button(str(n), key=f"mj_{n}", on_click=_aller, args=(d.replace(day=n),),
-                           type="primary" if n == d.day else "tertiary")
+def _decaler(sens, pas):
+    st.session_state.r_jour += timedelta(days=sens * pas)
 
 
-def _evenement(c, r, avec_patient=True):
-    i = list(MOTIFS).index(r["motif"]) if r.get("motif") in MOTIFS else 0
-    texte = f"**{r.get('motif') or 'Consultation'}**  \n{r['patient']['nom']}  \n{r['heure']}"
-    if st.button(texte, key=f"ev{i}_{r['_id']}", width="stretch"):
+def _evenement(c, r, detail):
+    texte = r["patient"]["nom"] + (f" · {r['medecin']['nom']}" if detail else "")
+    if st.button(texte, key=f"ev_{r['statut']}_{r['_id']}", width="stretch"):
         _modifier(c, r)
 
 
-def page(c, entete, kpi, section, courbe):
-    st.html(CSS)
-    st.html(HERO_CSS)
-    ui.hero("Rendez-vous", "Gestion et planification des rendez-vous", "clinique")
-    st.session_state.setdefault("r_jour", date.today())
-    d = st.session_state.r_jour
-    f, v, x, q, n = st.columns([1, 1.2, 1.2, 3, 2], vertical_alignment="center")
-    with f.popover("Filtrer", icon=":material/filter_list:"):
-        statut = st.selectbox("Statut", ["Tous sauf annulés"] + list(ui.STATUTS),
-                              format_func=lambda s: ui.STATUTS[s][0] if s in ui.STATUTS else s)
-        specialite = st.selectbox("Spécialité", list(SPECIALITES), index=None, placeholder="Toutes")
-        medecins = {m["_id"]: m["nom"] for m in c.medecins(actifs=False)}
-        medecin = st.selectbox("Médecin", list(medecins), index=None, format_func=medecins.get, placeholder="Tous")
-    vue = v.selectbox("Vue", ["Semaine", "Mois"], label_visibility="collapsed")
-    texte = q.text_input("Recherche", placeholder="Rechercher un rendez-vous...", label_visibility="collapsed")
-    if n.button("Nouveau rendez-vous", key="nouveau", icon=":material/add:", type="primary", width="stretch"):
-        _nouveau(c)
-
-    if vue == "Semaine":
-        debut = d - timedelta(days=d.weekday())
-        fin = debut + timedelta(days=7)
-    else:
-        debut = d.replace(day=1)
-        fin = (debut + timedelta(days=32)).replace(day=1)
-    filtre = {"date": {"$gte": jour(debut), "$lt": jour(fin)},
-              "statut": {"$ne": "ANNULE"} if statut not in ui.STATUTS else statut}
-    if specialite:
-        filtre["medecin.specialite"] = specialite
-    if medecin:
-        filtre["medecin._id"] = medecin
-    if texte.strip():
-        motif = {"$regex": re.escape(texte.strip()), "$options": "i"}
-        filtre["$or"] = [{"patient.nom": motif}, {"medecin.nom": motif}, {"_id": motif}]
-    rdvs = list(c.base.rendez_vous.find(filtre).sort([("date", 1), ("heure", 1)]))
+def _csv(rdvs):
     sortie = io.StringIO()
     ecrire = csv.writer(sortie, delimiter=";").writerow
     ecrire(["Date", "Heure", "Patient", "Médecin", "Type", "Statut"])
     for r in rdvs:
-        ligne = [r["patient"]["nom"], r["medecin"]["nom"], r.get("motif", "")]
-        ecrire([f"{r['date']:%d/%m/%Y}", r["heure"]] + ["'" + t if t[:1] in "=+-@" else t for t in ligne] + [r["statut"]])
-    x.download_button("Exporter", sortie.getvalue().encode("utf-8-sig"), "rendez_vous.csv", "text/csv",
-                      icon=":material/download:")
+        textes = [r["patient"]["nom"], r["medecin"]["nom"], r.get("motif", "")]
+        ecrire([f"{r['date']:%d/%m/%Y}", r["heure"]]
+               + ["'" + t if t[:1] in ("=", "+", "-", "@") else t for t in textes] + [r["statut"]])
+    return sortie.getvalue().encode("utf-8-sig")
 
-    gauche, droite = st.columns([1, 3.6], gap="small")
-    with gauche:
-        with st.container(key="carte_cal"):
-            ui.titre("Calendrier")
-            _mini(d)
-        with st.container(key="carte_docs"):
-            ui.titre("Médecins")
-            occupes = set(c.base.rendez_vous.distinct("medecin._id", {"date": jour(date.today()), "statut": {"$in": ACTIFS}}))
-            for m in c.medecins()[:3]:
-                st.markdown(f"{':green[●]' if m['_id'] in occupes else ':gray[○]'} **{e(m['nom'])}**  \n{m['specialite']}")
-            if st.button("Voir tous les médecins ›", width="stretch"):
-                ui.aller("Médecins")
-    with droite, st.container(key="carte_grille"):
-        a, t, b = st.columns([.6, 8, .6], vertical_alignment="center")
-        a.button("‹", key="g_av", on_click=_decaler, args=(-1, vue))
-        b.button("›", key="g_ap", on_click=_decaler, args=(1, vue))
-        dernier = fin - timedelta(days=1)
-        t.subheader(f"{debut.day} – {dernier.day} {MOIS[dernier.month - 1]} {dernier.year}" if vue == "Semaine"
-                    else f"{MOIS[d.month - 1]} {d.year}")
+
+def page(c, entete, kpi, section, courbe):
+    st.html(CSS_TITRE)
+    st.html(CSS)
+    st.session_state.setdefault("r_jour", date.today())
+    a, b = st.columns([4, 1.2], vertical_alignment="center")
+    a.html('<div class="pt-titre"><b>Gestion des rendez-vous</b>'
+           '<span>Planifier, consulter et gérer tous les rendez-vous de la clinique</span></div>')
+    if b.button("Nouveau rendez-vous", key="nv_haut", icon=":material/add:", type="primary", width="stretch"):
+        _nouveau(c)
+
+    f1, f2, f3, prec, titre, suiv = st.columns([1.6, 1.6, 1.4, .35, 1.9, .35], vertical_alignment="center")
+    medecins = {m["_id"]: m["nom"] for m in c.medecins(actifs=False)}
+    medecin = f1.selectbox("Médecin", [None] + list(medecins), label_visibility="collapsed",
+                           format_func=lambda x: f"Médecin : {medecins.get(x, 'Tous')}")
+    specialite = f2.selectbox("Spécialité", [None] + list(SPECIALITES), label_visibility="collapsed",
+                              format_func=lambda x: f"Spécialité : {x or 'Toutes'}")
+    statut = f3.selectbox("Statut", [None] + list(COULEURS), label_visibility="collapsed",
+                          format_func=lambda x: f"Statut : {ui.STATUTS[x][0] if x else 'Tous'}")
+
+    vue = st.session_state.get("r_vue") or "Semaine"
+    d = st.session_state.r_jour
+    debut = d - timedelta(days=d.weekday()) if vue == "Semaine" else d
+    duree = 7 if vue == "Semaine" else 1
+    prec.button("‹", key="g_av", on_click=_decaler, args=(-1, duree))
+    suiv.button("›", key="g_ap", on_click=_decaler, args=(1, duree))
+    libelle = f"{'Semaine du' if vue == 'Semaine' else 'Jour :'} {debut.day} {MOIS[debut.month - 1]} {debut.year}"
+    titre.markdown(f"**:material/calendar_month: {libelle}**")
+
+    filtre = {"date": {"$gte": jour(debut), "$lt": jour(debut + timedelta(days=duree))}}
+    if medecin:
+        filtre["medecin._id"] = medecin
+    if specialite:
+        filtre["medecin.specialite"] = specialite
+    tous = list(c.base.rendez_vous.find(filtre).sort([("date", 1), ("heure", 1)]))
+    rdvs = [r for r in tous if (r["statut"] == statut if statut else r["statut"] != "ANNULE")]
+
+    gauche, droite = st.columns([3.3, 1], gap="medium")
+    with gauche, st.container(key="carte_grille"):
+        t, v = st.columns([3, 1.2], vertical_alignment="center")
+        t.subheader(f"{libelle} · {len(rdvs)} rendez-vous")
+        v.segmented_control("Vue", ["Semaine", "Jour"], default="Semaine", key="r_vue", label_visibility="collapsed")
+        # lundi à samedi ; le dimanche seulement s'il contient un rendez-vous
+        jours = [debut + timedelta(days=i) for i in range(duree)]
+        if vue == "Semaine" and not any(r["date"].date() == jours[6] for r in rdvs):
+            jours = jours[:6]
+        largeurs = [.45] + [1] * len(jours)
+        for col, j in zip(st.columns(largeurs)[1:], jours):
+            col.html(f'<div class="cf-jr{" auj" if j == date.today() else ""}">{JOURS[j.weekday()]} {j.day}</div>')
         cases = {}
         for r in rdvs:
-            cases.setdefault((r["date"].date(), r["heure"][:2]), []).append(r)
-        if vue == "Mois":
-            for col, nom in zip(st.columns(7), JOURS):
-                col.markdown(f"**{nom}**")
-            for semaine in calendar.monthcalendar(d.year, d.month):
-                for col, num in zip(st.columns(7), semaine):
-                    if num:
-                        total = sum(r["date"].day == num for r in rdvs)
-                        col.metric(str(num), total, border=True)
-            return
-        largeurs = [.6] + [1] * 7
-        jours = [debut + timedelta(days=i) for i in range(7)]
-        for col, j in zip(st.columns(largeurs, gap="small")[1:], jours):
-            col.html(f'<div class="cf-jr{" auj" if j == date.today() else ""}">{JOURS[j.weekday()]} {j.day}</div>')
-        heures = sorted({f"{h:02d}" for h in range(8, 18)} | {h for _, h in cases})
-        for h in heures:
-            with st.container(key=f"hr_{h}"):
-                cols = st.columns(largeurs, gap="small")
-                cols[0].caption(f"{h}:00")
+            cases.setdefault((r["date"].date(), r["heure"]), []).append(r)
+        for h in sorted(set(MATIN + APRES_MIDI) | {r["heure"] for r in rdvs}):
+            with st.container(key=f"hr_{h.replace(':', '')}"):
+                cols = st.columns(largeurs, vertical_alignment="center")
+                cols[0].markdown(f"**{h}**")
                 for col, j in zip(cols[1:], jours):
                     ici = cases.get((j, h), [])
+                    visibles = 1 if vue == "Semaine" else len(ici)
                     with col:
-                        for r in ici[:1]:
-                            _evenement(c, r)
-                        if len(ici) > 1:
-                            with st.popover(f"+{len(ici) - 1}", width="stretch"):
-                                for r in ici[1:]:
-                                    _evenement(c, r)
+                        for r in ici[:visibles]:
+                            _evenement(c, r, vue == "Jour")
+                        if len(ici) > visibles:
+                            with st.popover(f"+{len(ici) - visibles}"):
+                                for r in ici[visibles:]:
+                                    _evenement(c, r, True)
+
+    with droite:
+        with st.container(key="carte_resume"):
+            st.subheader("Résumé de la semaine" if vue == "Semaine" else "Résumé du jour")
+            lignes = [("Total des rendez-vous", len(tous), "#dcf7e5")]
+            lignes += [(nom, sum(r["statut"] == s for r in tous), fond) for s, (nom, fond, _) in COULEURS.items()]
+            st.html("".join(f'<div class="cf-res"><span>{nom}</span><b style="background:{fond}">{n}</b></div>'
+                            for nom, n, fond in lignes))
+        with st.container(key="carte_actions"):
+            st.subheader("Actions rapides")
+            if st.button("Nouveau rendez-vous", key="nv_bas", icon=":material/add:", width="stretch"):
+                _nouveau(c)
+            if st.button("Voir les demandes en attente", icon=":material/list:", width="stretch"):
+                _demandes(c)
+            if st.button("Gérer les annulations", icon=":material/close:", width="stretch"):
+                _annulations(c, [r for r in tous if r["statut"] == "ANNULE"])
+            st.download_button("Exporter (CSV)", _csv(rdvs), "rendez_vous.csv", "text/csv",
+                               icon=":material/download:", width="stretch")

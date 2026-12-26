@@ -1,5 +1,8 @@
 """Lance chaque heure par le Planificateur de taches Windows."""
+import audit
 from connexion import ouvrir_base
 from copies import automatique
 
-print(automatique(ouvrir_base()) or "Aucune sauvegarde a faire.")
+base = ouvrir_base()
+audit.initialiser(base)
+print(automatique(base) or "Aucune sauvegarde a faire.")

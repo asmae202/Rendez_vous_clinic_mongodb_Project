@@ -8,7 +8,9 @@ from datetime import datetime
 import streamlit as st
 from pymongo.errors import DuplicateKeyError
 
+import audit
 import ui
+from vues import securite
 
 PREMIERE_PAGE = {
     "Patient": "Accueil",
@@ -30,19 +32,54 @@ def _chiffres(telephone):
     return re.sub(r"\D", "", telephone)[-9:]
 
 
+def _echec(identifiant, texte="Tentative de connexion échouée."):
+    audit.log_activity("CONNEXION", "AUTHENTIFICATION", texte, "FAILED", user_id=identifiant or "?")
+
+
 def _entrer(identifiant, role):
+    audit.log_activity("CONNEXION", "AUTHENTIFICATION", "Connexion réussie à son espace." if role == "Patient"
+                       else "Connexion réussie à la plateforme.", user_id=identifiant)
     st.session_state.compte_id = identifiant
     st.session_state.role = role
     st.session_state.page = PREMIERE_PAGE.get(role, "Dashboard")
     st.rerun()
 
 
-def deconnecter():
+def deconnecter(c=None):
+    if st.session_state.get("compte_id"):
+        audit.log_activity("DECONNEXION", "AUTHENTIFICATION", "Déconnexion.")
+    if st.session_state.get("sid"):
+        from connexion import ouvrir_base
+        ouvrir_base().sessions.delete_one({"_id": st.session_state.sid})
     st.session_state.clear()
     st.rerun()
 
 
+def _etape_2fa(c):
+    identifiant, role, debut = st.session_state.attente_2fa
+    _, milieu, _ = st.columns([1, 1.2, 1])
+    with milieu, st.form("code_2fa"):
+        st.subheader("Vérification en deux étapes")
+        code = st.text_input("Code à 6 chiffres de Google Authenticator", max_chars=6)
+        ok = st.form_submit_button("Vérifier", type="primary", width="stretch")
+        retour = st.form_submit_button("Annuler", width="stretch")
+        if retour or (datetime.now() - debut).total_seconds() > 300:
+            del st.session_state.attente_2fa
+            st.rerun()
+        if ok:
+            erreur = securite.verifier_compte(c.base, identifiant, code)
+            if erreur:
+                _echec(identifiant, "Échec de la vérification en deux étapes.")
+                st.error(erreur)
+            else:
+                del st.session_state.attente_2fa
+                _entrer(identifiant, role)
+
+
 def page(c):
+    if "attente_2fa" in st.session_state:
+        _etape_2fa(c)
+        return
     st.html("""<style>
     .st-key-carte_connexion{padding:2.4rem 2.2rem}
     .cx-img{position:relative;height:500px;border-radius:24px;overflow:hidden;box-shadow:0 8px 30px rgba(16,80,60,.12)}
@@ -65,7 +102,11 @@ def page(c):
             if st.form_submit_button("Se connecter", type="primary", width="stretch"):
                 compte = c.base.comptes.find_one({"_id": identifiant})
                 if compte and compte.get("actif", True) and hmac.compare_digest(hacher(mdp, compte["sel"]), compte["hash"]):
+                    if compte.get("totp_actif"):
+                        st.session_state.attente_2fa = (identifiant, compte.get("role", "Patient"), datetime.now())
+                        st.rerun()
                     _entrer(identifiant, compte.get("role", "Patient"))
+                _echec(identifiant)
                 st.error("Identifiant ou mot de passe incorrect.")
         with st.expander("Première visite ? Activer mon compte"), st.form("inscription"):
             numero = normaliser(st.text_input("Numéro patient", placeholder="P00001", key="n_num"))
@@ -85,5 +126,7 @@ def page(c):
                     except DuplicateKeyError:
                         st.error("Ce compte existe déjà. Utilisez « Se connecter ».")
                     else:
+                        audit.log_activity("CREATION", "UTILISATEURS", f"Activation du compte patient (ID : {numero}).",
+                                           entity_id=numero, user_id=numero)
                         c.journaliser(f"Compte patient activé : {p['nom']}", "person")
                         _entrer(numero, "Patient")

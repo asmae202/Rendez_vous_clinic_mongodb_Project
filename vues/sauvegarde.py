@@ -1,65 +1,112 @@
-"""Section Sauvegarde et restauration des parametres."""
-from datetime import datetime, time
+"""Section Sauvegarde et restauration des parametres (meme style que la page Consultations)."""
+from datetime import time
 
 import streamlit as st
 
+import audit
 import copies
 import ui
+from vues.admin_patients import _cellule, _numeros
 
+PAR_PAGE = 5
+LARGEURS = [1.8, .9, 1.4, 1, .9]
+GENRES = {"manuelle": "Manuelle", "automatique": "Automatique", "avant_restauration": "Avant restauration"}
 CSS = """<style>
-[class*="st-key-sv_c"]{background:#fff;border-radius:18px;padding:1.1rem;min-height:200px;box-shadow:0 8px 24px rgba(16,80,60,.08)}
-.st-key-sv_c0{background:#e4f8ea}
-.st-key-sv_liste{background:#fff;border-radius:18px;padding:1.1rem}
-.st-key-sv_entete{background:#e1f6e9;border-radius:10px;padding:.4rem .8rem}
-[class*="st-key-sv_l_"]{border-bottom:1px solid #e3e9f2;padding:0 .8rem .3rem}
-.st-key-sv_creer button{background:#08804a;border-color:#08804a;border-radius:28px}
-.st-key-sv_c1 button,.st-key-sv_c2 button{border:1px solid #08804a;color:#08804a;border-radius:28px}
-[class*="st-key-sv_dl"] button{background:#dcf5e5;border:none;color:#07694a}
-[class*="st-key-sv_rm"] button{background:#fde5e5;border:none;color:#c81e1e}
+.st-key-sv_creer_carte,.st-key-sv_restaurer_carte,.st-key-carte_liste{background:#fff;border-radius:18px;padding:1rem 1.1rem}
+.st-key-sv_creer_carte,.st-key-sv_restaurer_carte{min-height:290px}
+.st-key-carte_liste [data-testid="stVerticalBlock"]{gap:.25rem}
+.st-key-entete{background:#eaf6f1;border-radius:10px;padding:.2rem .6rem}
+[class*="st-key-ligne_"]{border-bottom:1px solid #edf2f4;padding:.2rem .6rem}
+.cf-c{display:flex;align-items:center;height:36px;white-space:nowrap;overflow:hidden;color:#0b1446}
+[class*="st-key-act_"] button{width:38px;min-height:34px;height:34px;padding:0;border:none;border-radius:10px;background:#e2f6ed;color:#008F3D}
+[class*="st-key-act_del"] button{background:#fde6e8;color:#c62828}
+.st-key-pagination button{min-width:40px;min-height:40px;border-radius:10px}
 </style>"""
 
 
-def _titre(icone, titre, texte):
-    st.markdown(f"### :green[:material/{icone}:] {titre}\n{texte}")
-
-
-@st.dialog("Restaurer une sauvegarde")
-def _restaurer(base):
-    f = st.file_uploader("Fichier de sauvegarde (.gz)", ["gz"])
+@st.dialog("Restaurer la sauvegarde")
+def _restaurer(base, contenu):
     st.warning("Les données actuelles seront remplacées. Une copie de l’état actuel est faite juste avant. "
                "Personne ne doit utiliser l’application pendant la restauration.")
-    sur = st.checkbox("Je confirme la restauration")
-    if st.button("Restaurer", type="primary", disabled=not (f and sur)):
+    if st.button("Confirmer la restauration", type="primary"):
         try:
             with st.spinner("Restauration en cours, ne fermez pas la page..."):
-                copies.restaurer(base, f.getvalue())
+                copies.restaurer(base, contenu)
         except Exception as err:
+            audit.log_activity("RESTAURATION", "SAUVEGARDE", "Restauration des données.", "FAILED")
             st.error(f"Échec : {err}")
         else:
+            audit.log_activity("RESTAURATION", "SAUVEGARDE", "Restauration des données.")
             st.cache_data.clear()
             ui.message("Base restaurée")
             st.rerun()
 
 
-@st.dialog("Sauvegarde automatique")
-def _configurer(base, heure):
-    h = st.time_input("Heure de la sauvegarde quotidienne", time.fromisoformat(heure))
-    st.caption("La tâche Windows doit être enregistrée et le PC allumé.")
-    if st.button("Enregistrer", type="primary"):
-        base.parametres.update_one({"_id": "sauvegarde"}, {"$set": {"heure": f"{h:%H:%M}"}}, upsert=True)
-        st.rerun()
-
-
 @st.dialog("Supprimer la sauvegarde")
-def _supprimer(chemin):
-    st.write(f"Supprimer définitivement {chemin.name} ?")
+def _supprimer(base, nom):
+    st.write(f"Supprimer définitivement {nom} ?")
     if st.button("Supprimer", type="primary"):
-        chemin.unlink(missing_ok=True)
+        copies.supprimer(base, nom)
+        audit.log_activity("SUPPRESSION", "SAUVEGARDE", f"Suppression d’une sauvegarde ({nom}).", entity_id=nom)
         st.rerun()
 
 
-def _basculer(base):
-    base.parametres.update_one({"_id": "sauvegarde"}, {"$set": {"auto": st.session_state.sv_auto}}, upsert=True)
+def _automatique(base):
+    reglage = base.parametres.find_one({"_id": "sauvegarde"}) or {}
+    a, b = st.columns(2, vertical_alignment="center")
+    active = a.toggle("Sauvegarde automatique", reglage.get("auto", False))
+    heure = b.time_input("Heure", time.fromisoformat(reglage.get("heure", "23:00")),
+                         disabled=not active, label_visibility="collapsed")
+    nouveau = {"auto": active, "heure": f"{heure:%H:%M}"}
+    if nouveau != {"auto": reglage.get("auto", False), "heure": reglage.get("heure", "23:00")}:
+        base.parametres.update_one({"_id": "sauvegarde"}, {"$set": nouveau}, upsert=True)
+        audit.log_activity("MODIFICATION", "SAUVEGARDE", "Réglage de la sauvegarde automatique.")
+
+
+def _historique(base):
+    total = base[copies.HISTORIQUE].count_documents({})
+    pages = max(1, -(-total // PAR_PAGE))
+    n = st.session_state.sv_page = min(st.session_state.get("sv_page", 1), pages)
+    liste = list(base[copies.HISTORIQUE].find().sort("date", -1).skip((n - 1) * PAR_PAGE).limit(PAR_PAGE))
+
+    with st.container(key="carte_liste"):
+        st.markdown("#### Historique des sauvegardes")
+        with st.container(key="entete"):
+            for col, t in zip(st.columns(LARGEURS), ["Date et heure", "Taille", "Type", "Statut", "Actions"]):
+                col.html(f'<div class="cf-c"><b>{t}</b></div>')
+        for x in liste:
+            chemin, cle = copies.DOSSIER / x["_id"], x["_id"].replace(".", "_")
+            with st.container(key=f"ligne_{cle}"):
+                col = st.columns(LARGEURS, vertical_alignment="center")
+                col[0].html(_cellule(f"{x['date']:%d/%m/%Y à %H:%M}"))
+                col[1].html(_cellule(f"{x['taille'] / 1e6:.1f} Mo"))
+                col[2].html(_cellule(GENRES.get(x["genre"], x["genre"])))
+                col[3].html(f'<span class="cf-b {"vert" if x["statut"] == "Réussie" else "rouge"}">{x["statut"]}</span>')
+                with col[4].container(key=f"actions_{cle}", horizontal=True, gap="small"):
+                    if chemin.exists():
+                        st.download_button("", chemin.read_bytes(), x["_id"], "application/gzip",
+                                           key=f"act_dl_{cle}", icon=":material/download:", help="Télécharger")
+                    if st.button("", key=f"act_del_{cle}", icon=":material/delete:", help="Supprimer"):
+                        _supprimer(base, x["_id"])
+        if not liste:
+            st.info("Aucune sauvegarde pour le moment.")
+
+    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
+        debut = (n - 1) * PAR_PAGE + 1 if total else 0
+        st.caption(f"Affichage de {debut} à {(n - 1) * PAR_PAGE + len(liste)} sur {total} sauvegardes",
+                   width="content")
+        with st.container(key="pagination", horizontal=True, width="content", gap="small"):
+            def aller(p):
+                st.session_state.sv_page = p
+            st.button("", key="sv_prec", icon=":material/chevron_left:", disabled=n == 1, on_click=aller, args=(n - 1,))
+            for j, p in enumerate(_numeros(n, pages)):
+                if p is None:
+                    st.button("…", key=f"sv_pts_{j}", type="tertiary", disabled=True)
+                else:
+                    st.button(str(p), key=f"sv_page_{p}", type="primary" if p == n else "secondary",
+                              on_click=aller, args=(p,))
+            st.button("", key="sv_suiv", icon=":material/chevron_right:", disabled=n == pages,
+                      on_click=aller, args=(n + 1,))
 
 
 def section(c):
@@ -68,47 +115,28 @@ def section(c):
         st.error("Réservé à l’administrateur.")
         return
     st.html(CSS)
-    reglage = base.parametres.find_one({"_id": "sauvegarde"}) or {}
-    a, b, d = st.columns(3, gap="medium")
-    with a, st.container(key="sv_c0"):
-        _titre("database", "Sauvegarder", "Créer une copie de la base de données.")
-        if st.button("Créer une sauvegarde", key="sv_creer", icon=":material/download:", type="primary", width="stretch"):
-            with st.spinner("Sauvegarde en cours..."):
-                chemin = copies.creer(base)
-            ui.message(f"Sauvegarde créée : {chemin.name}")
-            st.rerun()
-    with b, st.container(key="sv_c1"):
-        _titre("upload", "Restaurer", "Restaurer la base à partir d’un fichier.")
-        if st.button("Choisir un fichier", icon=":material/folder_open:", width="stretch"):
-            _restaurer(base)
-    with d, st.container(key="sv_c2"):
-        _titre("event_repeat", "Sauvegarde automatique", "Planifier des sauvegardes périodiques.")
-        x, y = st.columns(2, vertical_alignment="center")
-        st.session_state.sv_auto = reglage.get("auto", False)
-        x.toggle("Activée", key="sv_auto", on_change=_basculer, args=(base,))
-        if y.button("Configurer", icon=":material/settings:", width="stretch"):
-            _configurer(base, reglage.get("heure", "23:00"))
-    fichiers = sorted(copies.DOSSIER.glob("*.gz"), reverse=True) if copies.DOSSIER.exists() else []
-    with st.container(key="sv_liste"):
-        _titre("history", "Historique des sauvegardes", "")
-        largeurs = [.4, 3.4, 1.6, .9, 1.4, .6, .6]
-        with st.container(key="sv_entete"):
-            for col, t in zip(st.columns(largeurs), ["#", "Nom du fichier", "Date et heure", "Taille", "Type", "Actions", ""]):
-                col.markdown(f"**{t}**" if t else "")
-        if not fichiers:
-            st.info("Aucune sauvegarde pour le moment.")
-        for n, p in enumerate(fichiers[:8], 1):
-            infos = p.stat()
-            genre = "Automatique" if p.stem.endswith("automatique") else (
-                "Avant restauration" if p.stem.endswith("restauration") else "Manuelle")
-            with st.container(key=f"sv_l_{n}"):
-                k = st.columns(largeurs, vertical_alignment="center")
-                k[0].write(str(n))
-                k[1].markdown(f":green[:material/database:] {p.name}")
-                k[2].write(f"{datetime.fromtimestamp(infos.st_mtime):%d/%m/%Y %H:%M}")
-                k[3].write(f"{infos.st_size / 1e6:.1f} Mo")
-                k[4].markdown(f":green-badge[{genre}]")
-                k[5].download_button("", p.read_bytes(), p.name, "application/gzip", key=f"sv_dl{n}",
-                                     icon=":material/download:", help="Télécharger")
-                if k[6].button("", key=f"sv_rm{n}", icon=":material/delete:", help="Supprimer"):
-                    _supprimer(p)
+    copies.synchroniser(base)
+    a, b = st.columns(2, gap="medium")
+    with a, st.container(key="sv_creer_carte"):
+        st.markdown("#### :green[:material/database:] Sauvegarde des données\n"
+                    "Créez une copie de toutes les données de la clinique.")
+        if st.button("Lancer une sauvegarde", icon=":material/download:", type="primary", width="stretch"):
+            try:
+                with st.spinner("Sauvegarde en cours..."):
+                    chemin = copies.creer(base)
+            except Exception as err:
+                audit.log_activity("SAUVEGARDE", "SAUVEGARDE", "Sauvegarde des données.", "FAILED")
+                st.error(f"Échec de la sauvegarde : {err}")
+            else:
+                audit.log_activity("SAUVEGARDE", "SAUVEGARDE",
+                                   f"Sauvegarde des données ({chemin.stat().st_size / 1e6:.1f} Mo).", entity_id=chemin.name)
+                ui.message(f"Sauvegarde créée : {chemin.name}")
+                st.rerun()
+        _automatique(base)
+    with b, st.container(key="sv_restaurer_carte"):
+        st.markdown("#### :green[:material/history:] Restauration des données\n"
+                    "Restaurez vos données à partir d’une sauvegarde existante.")
+        fichier = st.file_uploader("Fichier de sauvegarde (.gz)", ["gz"], label_visibility="collapsed")
+        if st.button("Restaurer", icon=":material/history:", disabled=fichier is None, width="stretch"):
+            _restaurer(base, fichier.getvalue())
+    _historique(base)

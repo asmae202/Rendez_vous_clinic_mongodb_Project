@@ -96,7 +96,7 @@ def page(c, entete, kpi, section):
     tous = c.comptes_detailles()
     ROLES = _roles(c)
     k = st.columns(5)
-    cartes = [("ut", "patients", "#08804f", "#e2f6ed", None, "Utilisateurs"),
+    cartes = [("ut", "patients", "#008F3D", "#e2f6ed", None, "Utilisateurs"),
               ("um", "medecins", "#6d3fd1", "#ece6ff", "Médecin", "Médecins"),
               ("up", "personne", "#0e7fc4", "#e0f1fc", "Patient", "Patients"),
               ("us", "casque", "#c8850c", "#fff3df", "Secrétaire", "Secrétaires"),

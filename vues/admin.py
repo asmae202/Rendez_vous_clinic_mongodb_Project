@@ -7,10 +7,11 @@ import pandas as pd
 import streamlit as st
 
 import ui
+from vues import notif_prefs
 from donnees_reference import SPECIALITES
 from vues.parametres import HERO_CSS
 from vues.pdf_simple import excel, pdf
-from vues import admin_consultations, admin_medecins, admin_patients, admin_rdv, admin_utilisateurs, login
+from vues import admin_consultations, admin_dashboard, admin_medecins, admin_patients, admin_rdv, admin_utilisateurs, login
 
 VERTS = ["#07694a", "#17a06c", "#4fc79a", "#93dfc3", "#c3d3d6"]
 COURTS = ["Janv", "Févr", "Mars", "Avr", "Mai", "Juin", "Juil", "Août", "Sept", "Oct", "Nov", "Déc"]
@@ -43,38 +44,47 @@ def _barres(donnees, valeur, nom, titre_x):
     st.altair_chart(_style(barres + textes, max(180, 27 * len(donnees))), width="stretch")
 
 
-ICONES_NAV = ["home", "group", "stethoscope", "calendar_month", "assignment", "person", "bar_chart"]
-COULEURS_ROLES = {"Médecin": "vert", "Secrétaire": "violet", "Patient": "bleu", "Admin": "jaune"}
+
+CSS_NAV = """<style>
+.st-key-nav{position:fixed!important;top:0;left:0;right:0;width:auto!important;max-width:none!important;z-index:999;flex-wrap:nowrap!important;border-radius:0;background:#fff;box-shadow:0 2px 14px rgba(16,40,80,.08);padding:.65rem 2rem}
+.stMainBlockContainer{padding-top:84px!important}
+[data-testid="stMain"]{overflow-y:scroll!important;overflow-anchor:none;scrollbar-gutter:stable}
+[data-testid="stElementContainer"][data-stale="true"]{opacity:1!important;transition:none!important}
+.st-key-nav>div{flex-shrink:0}
+.st-key-nav [data-testid="stHorizontalBlock"],.st-key-nav [data-testid="stVerticalBlock"]{flex-wrap:nowrap!important}
+.st-key-nav button{border:none;box-shadow:none;background:transparent;color:#101a4a;font-weight:700;min-height:42px;padding:.4rem .9rem;border-radius:999px}
+.st-key-nav button p{font-weight:700;font-size:.98rem}
+.st-key-nav button[kind="primary"],.st-key-nav [data-testid="stPopover"] button[kind="primary"]{background:#008F3D;color:#fff;padding:.4rem 1.2rem}
+.st-key-p_menu button{border:1px solid #e6ebf2!important;border-radius:12px!important;width:46px;padding:0!important}
+.st-key-p_menu button>div>div:last-child:not(:first-child){display:none}
+.st-key-p_a button:before{content:none}
+.st-key-ms_med button,.st-key-ms_spe button{justify-content:flex-start;text-align:left;padding:.35rem .6rem;border-radius:10px;color:#0b1446;min-width:230px;min-height:0}
+.st-key-ms_med button>div,.st-key-ms_spe button>div{justify-content:flex-start;gap:.7rem;align-items:center}
+.st-key-ms_med button p,.st-key-ms_spe button p{text-align:left;font-size:.76rem;line-height:1.45;color:#33415c}
+.st-key-ms_med button strong,.st-key-ms_spe button strong{font-size:.88rem;color:#0b1446}
+.st-key-ms_med button [data-testid="stIconMaterial"],.st-key-ms_spe button [data-testid="stIconMaterial"]{font-size:1.25rem}
+.st-key-ms_med button:hover,.st-key-ms_spe button:hover{background:#eef8f3}
+</style>"""
 
 CSS = """<style>
 .stMainBlockContainer{max-width:1536px;padding:0 3.2rem 4rem}
-.st-key-nav{flex-wrap:wrap;border-radius:0;box-shadow:0 0 0 100vmax #fff;clip-path:inset(0 -100vmax);padding:.75rem 0}
-.st-key-nav button{padding:.4rem .7rem;min-height:40px}
-.st-key-nav .st-key-p_ms button[kind="primary"]{background:#08804f;color:#fff;border-radius:24px}
-.st-key-engrenage button,.st-key-cloche button{border:none;background:transparent;box-shadow:none}
-.st-key-nav [data-testid="stPopover"] button{border:none;background:transparent;box-shadow:none}
 .stMainBlockContainer [data-testid="stVerticalBlock"]{gap:.75rem}
 [class*="st-key-carte"]{padding:.8rem 1.1rem}
 .st-key-carte_evolution,.st-key-carte_repartition{height:295px}
 .st-key-carte_users,.st-key-carte_activites{height:232px}
 .cf-rep{min-height:215px!important}
-.st-key-nav .st-key-p_q button>div>div:last-child:not(:first-child),.st-key-nav .st-key-p_n button>div>div:last-child:not(:first-child){display:none}
-.st-key-p_a button:before{content:"A";width:36px;height:36px;border-radius:50%;background:#08804f;color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;margin-right:.5rem}
-.st-key-nav{flex-wrap:nowrap!important}
-.st-key-nav>div{flex-shrink:0}
-.st-key-nav [data-testid="stHorizontalBlock"],.st-key-nav [data-testid="stVerticalBlock"]{flex-wrap:nowrap!important}
 .st-key-p_periode [data-baseweb="select"]>div{border-radius:999px}
 .cf-feuille{position:fixed;bottom:0;pointer-events:none;z-index:0;width:4.3vw;mix-blend-mode:multiply}
 .cf-logo small{display:block;font-size:.72rem;font-weight:500;letter-spacing:0;color:#26314a}
 .cf-adm{position:relative;height:112px;margin:0 -3.2rem;display:flex;align-items:center;padding-left:4.6rem;overflow:hidden}
 .cf-adm img{position:absolute;right:0;top:0;height:100%;width:60%;object-fit:cover;-webkit-mask-image:linear-gradient(90deg,transparent,#000 18%);mask-image:linear-gradient(90deg,transparent,#000 18%)}
-.cf-adm div{position:relative;border-left:5px solid #0b8a5c;padding-left:1.1rem}
+.cf-adm div{position:relative;border-left:5px solid #008F3D;padding-left:1.1rem}
 .cf-adm b{display:block;font-size:2.1rem;line-height:1.15;color:#101a33}
 .cf-sec{display:flex;align-items:center;gap:.7rem;font-weight:750;font-size:1.25rem;color:#101a33}
 .cf-fil{position:relative}
 .cf-fil:before{content:"";position:absolute;left:5px;top:18px;bottom:18px;width:2px;background:#bfe6d5}
 .cf-li{display:flex;align-items:center;gap:.8rem;height:38px;color:#26314a}
-.cf-li i{width:12px;height:12px;border-radius:50%;background:#0b8a5c;flex:none;position:relative}
+.cf-li i{width:12px;height:12px;border-radius:50%;background:#008F3D;flex:none;position:relative}
 .cf-li .ic{width:32px;height:32px;border-radius:50%;background:#e2f6ed;display:flex;align-items:center;justify-content:center;flex:none}
 .cf-li span{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.cf-li small{color:#56617a;white-space:nowrap}
 .st-key-carte_users .cf-t td{padding:.3rem .8rem}.st-key-carte_users .cf-t th{padding:.45rem .8rem}
@@ -117,47 +127,48 @@ def barre(c, pages):
     """Barre de l'admin : menu, recherche, notifications et compte."""
     st.html(CSS)
     st.html(ECHELLE)
-    st.html('<img class="cf-feuille" style="left:0" src="app/static/feuille_g.jpg" alt="">'
-            '<img class="cf-feuille" style="right:0" src="app/static/feuille_d.jpg" alt="">')
     moi = st.session_state.compte_id
+    st.html(CSS_NAV)
+    n = c.base.notifications.count_documents({"compte_id": moi, "lu": False, "in_app": True})
     with st.container(key="nav", horizontal=True, vertical_alignment="center", horizontal_alignment="distribute"):
-        st.html(f'<div class="cf-logo">{ui.LOGO}<span>Clinique<b>Flow</b><small>Gestion clinique intelligente</small></span></div>', width="content")
-        with st.container(horizontal=True, width="content", gap=None):
-            for nom, ic in zip(pages, ICONES_NAV):
-                actif = st.session_state.page == nom
-                if nom == "Médecins":
-                    groupe = st.session_state.page in ("Médecins", "Spécialités")
-                    with st.container(key="p_ms", width="content"), st.popover(
-                            "Médecins et spécialités", icon=":material/stethoscope:",
-                            type="primary" if groupe else "secondary"):
-                        for cible, ico, aide in (("Médecins", "person", "Gérer les médecins de la clinique"),
-                                                 ("Spécialités", "stethoscope", "Gérer les spécialités médicales")):
-                            if st.button(f"**{cible}**  \n{aide}", key=f"ms_{cible}", icon=f":material/{ico}:", width="stretch",
-                                         type="secondary" if st.session_state.page == cible else "tertiary"):
-                                ui.aller(cible)
-                elif st.button(nom, key=f"menu_{nom}", icon=f":material/{ic}:", type="primary" if actif else "secondary"):
-                    ui.aller(nom)
-        with st.container(horizontal=True, width="content", gap="small"):
-            with st.container(key="p_q", width="content"), st.popover("", icon=":material/search:"):
-                q = st.text_input("Rechercher un patient ou un médecin", key="recherche")
+        with st.container(horizontal=True, width="content", vertical_alignment="center", gap="small"):
+            st.html(f'<div class="cf-logo">{ui.LOGO}<span>Clinique<b>Flow</b><small>Gestion clinique intelligente</small></span></div>', width="content")
+        for cible, libelle in (("Dashboard", "Tableau de bord"), ("Patients", "Patients"), (None, None),
+                               ("Rendez-vous", "Rendez-vous"), ("Consultations", "Consultations"),
+                               ("Rapports", "Rapports"), ("Paramètres", "Paramètres")):
+            if cible is None:
+                groupe = st.session_state.page in ("Médecins", "Spécialités")
+                with st.container(key="p_ms", width="content"), st.popover(
+                        "Médecins et spécialités", type="primary" if groupe else "secondary"):
+                    for page, cle, ico, aide in (
+                            ("Médecins", "med", "person", "Gérer les médecins de la clinique"),
+                            ("Spécialités", "spe", "stethoscope", "Gérer les spécialités médicales")):
+                        if st.button(f"**{page}**  \n{aide}", key=f"ms_{cle}", icon=f":material/{ico}:",
+                                     type="tertiary", width="stretch"):
+                            ui.aller(page)
+            elif st.button(libelle, key=f"menu_{cible}",
+                           type="primary" if st.session_state.page == cible else "secondary"):
+                ui.aller(cible)
+        with st.container(key="p_icones", horizontal=True, width="content", vertical_alignment="center", gap=None):
+            with st.container(key="p_rech", width="content"), st.popover("", icon=":material/search:"):
+                q = st.text_input("Rechercher un patient ou un médecin", key="recherche",
+                                  icon=":material/search:", placeholder="Nom ou numéro")
                 if q.strip():
                     trouves = [m["nom"] + " · " + m["specialite"] for m in c.medecins(actifs=False)
                                if q.strip().lower() in m["nom"].lower()]
                     trouves += [f"{p['nom']} · {p['_id']}" for p in c.chercher_patients(q, taille=6)[0]]
                     for t in trouves[:10] or ["Aucun résultat."]:
                         st.write(t)
-            n = c.non_lues(moi)
-            with st.container(key="p_n", width="content"):
-                if st.button(f":red-badge[{min(n, 99)}]" if n else "", key="cloche", icon=":material/notifications:"):
-                    ui.aller("Notifications")
-            with st.container(key="p_reg", width="content"):
-                if st.button("", key="engrenage", icon=":material/settings:", help="Paramètres"):
-                    ui.aller("Paramètres")
-            with st.container(key="p_a", width="content"), st.popover("Admin"):
-                if st.button("Base de données", icon=":material/database:", width="stretch"):
-                    ui.aller("Base de données")
-                if st.button("Se déconnecter", icon=":material/logout:", width="stretch"):
-                    login.deconnecter()
+            with st.container(key="p_cloche", width="content"):
+                notif_prefs.cloche(c)
+        with st.container(key="p_a", width="content"), st.popover("Admin"):
+            for cible, ico in (("Notifications", "notifications"), ("Utilisateurs", "person"),
+                               ("Activités", "history"), ("Base de données", "database")):
+                texte = f"{cible} ({min(n, 99)})" if cible == "Notifications" and n else cible
+                if st.button(texte, key=f"mn_{cible}", icon=f":material/{ico}:", width="stretch"):
+                    ui.aller(cible)
+            if st.button("Se déconnecter", icon=":material/logout:", width="stretch"):
+                login.deconnecter()
 
 
 def _kpi(cle, icone, couleur, fond, valeur, libelle, variation):
@@ -188,31 +199,12 @@ TRAITS = {
 
 def _ic(nom, taille=28):
     trait = TRAITS.get(nom) or ui.ICONES.get({"stethoscope": "medecins"}.get(nom, nom)) or TRAITS["personne"]
-    return ui.image_svg(f'<g fill="none" stroke="#0b8a5c" stroke-width="2" stroke-linecap="round" '
+    return ui.image_svg(f'<g fill="none" stroke="#008F3D" stroke-width="2" stroke-linecap="round" '
                         f'stroke-linejoin="round">{trait}</g>', "0 0 24 24", taille, taille)
 
 
 def _section(titre, icone):
     st.html(f'<div class="cf-sec">{_ic(icone, 30)}{titre}</div>', width="stretch")
-
-
-def _voir_tout(titre, page, icone):
-    with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
-        _section(titre, icone) 
-        clic = st.button("Voir tout", key=f"voir_{page}", type="tertiary", icon=":material/arrow_forward:")
-    if clic:
-        ui.aller(page)
-
-
-def _tableau_utilisateurs(liste):
-    if not liste:
-        st.info("Aucun compte. Lancez : python creer_compte.py")
-        return
-    ui.tableau(["Nom", "Rôle", "Date d'ajout", "Statut"], [[
-        ui.personne(u["nom"], "", 30),
-        f'<span class="cf-b {COULEURS_ROLES.get(u.get("role", "Patient"), "gris")}">{e(u.get("role", "Patient"))}</span>',
-        ui.date_fr(u["date_ajout"], True) if u.get("date_ajout") else "—",
-        '<span class="cf-b vert">✓ Actif</span>' if u["actif"] else '<span class="cf-b gris">Inactif</span>'] for u in liste])
 
 
 def _courbe(libelles, valeurs, largeur=730, hauteur=210):
@@ -229,90 +221,23 @@ def _courbe(libelles, valeurs, largeur=730, hauteur=210):
     g += ('<defs><linearGradient id="d" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8fdcc0"/>'
           '<stop offset="1" stop-color="#f3fbf8"/></linearGradient></defs>'
           f'<path d="M{pts} L{x[-1]:.0f} 180 L{x[0]:.0f} 180Z" fill="url(#d)"/>'
-          f'<path d="M{pts}" fill="none" stroke="#0b8a5c" stroke-width="3"/>')
+          f'<path d="M{pts}" fill="none" stroke="#008F3D" stroke-width="3"/>')
     for a, b, texte in zip(x, y, libelles):
-        g += f'<circle cx="{a:.0f}" cy="{b:.0f}" r="5" fill="#fff" stroke="#0b8a5c" stroke-width="3"/><text x="{a:.0f}" y="205" text-anchor="middle">{texte}</text>'
+        g += f'<circle cx="{a:.0f}" cy="{b:.0f}" r="5" fill="#fff" stroke="#008F3D" stroke-width="3"/><text x="{a:.0f}" y="205" text-anchor="middle">{texte}</text>'
     st.html(ui.image_svg(g + "</g>", f"0 0 {largeur} 212", "100%", hauteur))
 
 
 def dashboard(c):
-    st.html('<div class="cf-adm"><img src="app/static/admin_hero.jpg" alt=""><div><b>Espace Administrateur</b>'
-            'Gestion globale de la clinique CliniqueFlow</div></div>')
-    t = c.totaux()
-    specs = c.rdv_par_specialite()
-    total = sum(x["nombre"] for x in specs)
-    k = st.columns(4)
-    with k[0]:
-        _kpi("p", "patients", "#08804f", "#e2f6ed", t["patients"], "Patients", c.croissance("patients"))
-    with k[1]:
-        _kpi("m", "medecins", "#08804f", "#e2f6ed", t["medecins"], "Médecins", c.croissance("medecins"))
-    with k[2]:
-        _kpi("r", "calendrier", "#5b35d5", "#ece6ff", total, "Rendez-vous", c.variation("rendez_vous"))
-    with k[3]:
-        _kpi("c", "coeur", "#e8740c", "#fff0df", t["consultations"], "Consultations", c.variation("consultations"))
-
-    gauche, droite = st.columns([1.35, 1], gap="medium")
-    with gauche, st.container(key="carte_evolution"):
-        x, y = st.columns([3.6, 1], vertical_alignment="center")
-        with x:
-            _section("Évolution des rendez-vous", "barres")
-        mensuel = y.container(key="p_periode").selectbox("Période", ["Mensuel", "Hebdomadaire"], label_visibility="collapsed") == "Mensuel"
-        auj = pd.Timestamp(date.today())
-        debut = ((auj.replace(day=1) - pd.DateOffset(months=5)) if mensuel
-                 else auj - pd.Timedelta(days=auj.weekday() + 35)).date()
-        jours = c.rdv_par_jour(debut)
-        if jours:
-            d = pd.DataFrame(jours)
-            d["p"] = d["_id"].dt.to_period("M" if mensuel else "W")
-            d = d.groupby("p", as_index=False)["nombre"].sum()
-            d["libelle"] = [COURTS[p.month - 1] if mensuel else p.start_time.strftime("%d/%m") for p in d["p"]]
-            _courbe(list(d["libelle"]), [int(n) for n in d["nombre"]])
-        else:
-            st.info("Aucun rendez-vous sur la période.")
-    with droite, st.container(key="carte_repartition"):
-        with st.container(horizontal=True, horizontal_alignment="distribute", vertical_alignment="center"):
-            _section("Répartition des rendez-vous", "horloge")
-            with st.popover("", icon=":material/more_horiz:", type="tertiary"):
-                if st.button("Voir les rapports"):
-                    ui.aller("Rapports")
-        if total:
-            parts = [(x["_id"], x["nombre"]) for x in specs[:4]]
-            if len(specs) > 4:
-                parts.append(("Autres", sum(x["nombre"] for x in specs[4:])))
-            arcs, legende, cumul = [], [], 0
-            for (nom, n), coul in zip(parts, VERTS):
-                arcs.append(f"{coul} {100 * cumul / total:.2f}% {100 * (cumul + n) / total:.2f}%")
-                cumul += n
-                legende.append(f'<p><i style="background:{coul}"></i>{e(nom)}<b>{100 * n / total:.0f}%</b></p>')
-            st.html(f'<div class="cf-rep"><div class="cf-donut" style="background:conic-gradient({",".join(arcs)})">'
-                    f'<div><b>{ui.nombre(total)}</b>Total</div></div><div class="cf-leg">{"".join(legende)}</div></div>')
-        else:
-            st.info("Aucun rendez-vous.")
-
-    gauche, droite = st.columns(2, gap="medium")
-    with gauche, st.container(key="carte_users"):
-        _voir_tout("Derniers utilisateurs ajoutés", "Utilisateurs", "patients")
-        _tableau_utilisateurs(c.utilisateurs(3))
-    with droite, st.container(key="carte_activites"):
-        _voir_tout("Activités récentes", "Activités", "horloge")
-        liste = c.activites(4)
-        if liste:
-            st.html('<div class="cf-fil">' + "".join(
-                f'<div class="cf-li"><i></i><div class="ic">{_ic(a["icone"], 20)}</div><span>{e(a["texte"])}</span>'
-                f'<small>{_il_y_a(a["date"]).capitalize()}</small></div>' for a in liste) + '</div>')
-        else:
-            st.info("Les prochaines actions apparaîtront ici.")
+    admin_dashboard.page(c)
 
 
 def activites(c):
-    ui.hero("Activités", "Les 100 dernières actions.", "dashboard")
-    with st.container(key="carte_journal"):
-        for a in c.activites(100):
-            _activite(a)
+    from vues import historique
+    historique.section(c)
 
 
 def _entete(titre, sous):
-    st.html(f'<div class="cf-adm"><img src="app/static/admin_hero.jpg" alt=""><div><b>{titre}</b>{sous}</div></div>')
+    st.html(f'<div class="cf-adm"><div><b>{titre}</b>{sous}</div></div>')
 
 
 def patients(c):
@@ -342,10 +267,10 @@ CSS_RAPPORTS = """<style>
 .cf-rt{font-weight:800;font-size:1.15rem;color:#101a33}.cf-rd{color:#56617a}
 .cf-rh{display:flex;align-items:center;gap:.7rem;font-weight:800;font-size:1.15rem;color:#101a33}
 .cf-rh.petit{font-weight:500;font-size:1rem}
-.cf-hero{min-height:140px;border-radius:0;padding:.6rem 0}
-.cf-hero>div{border-left:6px solid #0b8a5c;padding-left:1.3rem;margin-left:.8rem}
-.cf-hero .t{font-size:2.6rem}.cf-hero .s{margin-top:.1rem}
-.cf-hero img{width:34%;-webkit-mask-image:radial-gradient(closest-side,#000 70%,transparent);mask-image:radial-gradient(closest-side,#000 70%,transparent)}
+.cf-titre{border-left:6px solid #008F3D;padding:.1rem 0 .1rem 1.3rem;margin:.6rem 0 .6rem .8rem}
+.cf-titre b{display:block;font-size:2.6rem;line-height:1.2;color:#101a33}.cf-titre span{color:#56617a;font-size:1.1rem}
+.cf-vide{text-align:center;color:#7a86a0;padding:1.2rem 0}
+[class*="st-key-carte_"]{border-radius:18px}
 .st-key-carte_periode [data-testid="stRadio"]>div{flex-direction:row;align-items:center;gap:.8rem;flex-wrap:nowrap}
 .st-key-carte_periode [data-testid="stRadio"] label{margin:0;white-space:nowrap}
 [class*="st-key-carte_r_"] button{background:#d3f8e2;border:none;color:#07694a;font-weight:700}
@@ -357,17 +282,38 @@ CSS_RAPPORTS = """<style>
 .st-key-carte_periode [data-testid="stColumn"]:nth-child(6){border-left:1px solid #dbe3ec;padding-left:1rem}
 .st-key-rap_tout button{border-radius:10px}
 .st-key-rap_tout button{background:#07794a;border:none;color:#fff;min-height:48px;font-weight:700}
+.cf-feuille{display:none}
+.stMainBlockContainer{padding-top:72px!important;padding-bottom:.5rem!important}
+.stMainBlockContainer [data-testid="stVerticalBlock"]{gap:.5rem}
+.cf-titre{margin:0 0 0 .8rem}.cf-titre b{font-size:2rem}.cf-titre span{font-size:.95rem}
+[class*="st-key-carte_r_"]{min-height:0;padding:.6rem}
+.st-key-carte_periode,.st-key-carte_generes{padding:.6rem 1rem}
+.cf-ri{width:54px;height:54px;border-radius:14px;margin-bottom:0}.cf-ri svg{width:32px;height:32px}
+.cf-rt{font-size:1.05rem}.cf-rd{font-size:.9rem}
+[class*="st-key-carte_r_"] button,.st-key-rap_tout button{min-height:38px}
+.st-key-rap_entete{padding:.25rem .8rem}
+.cf-vide{padding:.2rem 0}.cf-vide svg,.cf-vide img{width:32px;height:32px}
+.stApp,[data-testid="stAppViewContainer"],[data-testid="stMain"]{background:#F4F7FB!important}
+[class*="st-key-carte_"]{box-shadow:none!important;border:1px solid #e6ebf2!important;border-radius:12px!important;background:#fff!important}
+.cf-titre b{font-size:40px!important}.cf-titre span{font-size:19px!important}
+.cf-ri{width:72px!important;height:72px!important}.cf-ri svg{width:46px!important;height:46px!important}
+.cf-rt{font-size:21px!important}.cf-rd{font-size:18px!important}
+[class*="st-key-carte_r_"] button p,.st-key-rap_tout button p{font-size:18px!important;font-weight:700}
+[class*="st-key-carte_r_"] button,.st-key-rap_tout button{min-height:48px!important}
+.cf-rh{font-size:21px!important}.cf-rh.petit{font-size:17px!important}
+.st-key-carte_periode p,.st-key-carte_periode input{font-size:18px!important}
+.st-key-rap_entete p{font-size:17px!important}.cf-vide{font-size:18px!important}
 </style>"""
-VERT, VIOLET, ORANGE = ("#d9fbe5", "#08702f"), ("#e8dcff", "#5319c9"), ("#ffedd5", "#c45a06")
+VERT = ("#d9fbe5", "#08702f")
 # cle, titre, description, couleurs, dessin de l'icone
 CARTES = [
     ("rdv", "Rapport des rendez-vous", "Statistiques et liste des rendez-vous", VERT,
      '<rect x="3" y="4" width="18" height="17" rx="2"/><path d="M8 2v4M16 2v4M3 10h18"/>'),
-    ("consultations", "Rapport des consultations", "Détails des consultations médicales", VIOLET,
+    ("consultations", "Rapport des consultations", "Détails des consultations médicales", VERT,
      '<path d="M5 3v6a5 5 0 0 0 10 0V3M10 14v2a5 5 0 0 0 10 0v-2"/><circle cx="20" cy="12" r="2"/>'),
-    ("patients", "Rapport des patients", "Statistiques des patients inscrits", ("#dff1fd", "#0a86c9"),
+    ("patients", "Rapport des patients", "Statistiques des patients inscrits", VERT,
      '<circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M16 4a4 4 0 0 1 0 8M18 15a6 6 0 0 1 4 6"/>'),
-    ("activite", "Rapport d’activité", "Vue globale de l’activité de la clinique", ORANGE,
+    ("activite", "Rapport d’activité", "Vue globale de l’activité de la clinique", VERT,
      '<path d="M5 20v-5M10 20v-9M15 20V8M20 20V4"/>'),
 ]
 
@@ -410,8 +356,9 @@ def _apercu(r):
 
 def rapports(c):
     st.html(CSS_RAPPORTS)
-    ui.hero("Rapports", "Génération et consultation des rapports", "clinique")
+    st.html('<div class="cf-titre"><b>Rapports</b><span>Génération et consultation des rapports</span></div>')
     st.html(HERO_CSS)
+    st.html(ui.FOND_SIMPLE)
     st.session_state.setdefault("rap_du", date.today().replace(day=1))
     st.session_state.setdefault("rap_au", date.today())
     st.session_state.setdefault("rap_format", "PDF")
@@ -434,7 +381,7 @@ def rapports(c):
 
     with st.container(key="carte_periode"):
         t, l1, d1, l2, d2, f, b = st.columns([2, .35, 1.4, .35, 1.4, 2.1, 2.2], vertical_alignment="center")
-        t.html(f'<div class="cf-rh">{_icone(HORLOGE, "#08804f", 32)}<span>Période du rapport</span></div>')
+        t.html(f'<div class="cf-rh">{_icone(CARTES[0][4], "#008F3D", 32)}<span>Période du rapport</span></div>')
         l1.markdown("**Du**")
         d1.date_input("Du", key="rap_du", format="DD/MM/YYYY", label_visibility="collapsed")
         l2.markdown("**Au**")
@@ -446,20 +393,20 @@ def rapports(c):
         st.error("La date « Du » doit précéder la date « Au ».")
 
     with st.container(key="carte_generes"):
-        st.html(f'<div class="cf-rh">{_icone(DOCUMENT, "#08804f", 32)}<span>Rapports générés</span></div>')
+        st.html(f'<div class="cf-rh">{_icone(DOCUMENT, "#008F3D", 32)}<span>Rapports générés</span></div>')
         largeurs = [.4, 2.6, 2.2, 1.7, .8, .5, .5]
         with st.container(key="rap_entete"):
             for col, x in zip(st.columns(largeurs), ["#", "Nom du rapport", "Période", "Date de génération", "Format", "Actions", ""]):
                 col.markdown(f"**{x}**" if x else "")
         liste = c.rapports_generes()
         if not liste:
-            st.info("Aucun rapport généré. Cliquez sur « Générer ».")
+            st.html(f'<div class="cf-vide">{_icone(DOCUMENT, "#97a3b8", 48)}<br>Aucun rapport généré.</div>')
         for n, r in enumerate(liste, 1):
             with st.container(key=f"rap_ligne_{n}"):
                 k = st.columns(largeurs, vertical_alignment="center")
                 k[0].write(str(n))
                 dessin = next((x[4] for x in CARTES if x[0] == r["genre"]), DOCUMENT)
-                k[1].html(f'<div class="cf-rh petit">{_icone(dessin, "#08804f", 22)}<span>{_titre_rapport(r["genre"])}</span></div>')
+                k[1].html(f'<div class="cf-rh petit">{_icone(dessin, "#008F3D", 22)}<span>{_titre_rapport(r["genre"])}</span></div>')
                 k[2].write(f"{r['du']:%d/%m/%Y} – {r['au']:%d/%m/%Y}")
                 k[3].write(f"{r['date']:%d/%m/%Y %H:%M}")
                 k[4].markdown(f":{'green' if r['format'] == 'Excel' else 'red'}-badge[:material/description: {r['format']}]")

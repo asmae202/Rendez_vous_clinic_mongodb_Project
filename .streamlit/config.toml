@@ -9,8 +9,8 @@ toolbarMode = "minimal"
 
 [theme]
 base = "light"
-primaryColor = "#0b8a5c"
-backgroundColor = "#f7fbfc"
+primaryColor = "#008F3D"
+backgroundColor = "#F4F7FB"
 secondaryBackgroundColor = "#ffffff"
 borderColor = "#cfdde0"
 showWidgetBorder = true
